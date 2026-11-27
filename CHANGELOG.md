@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Fixed `ctx.exports.default` inside Durable Objects: the do-runtime wrapper now re-exports the Worker's default export, so DO self-loopback through the default handler works as in stock workerd.
+
 ## wdl.20261216.1 - 2026-12-18
 
 - Updated workerd and Workers types to `1.20261216.1` and `5.20261216.1`, including facet teardown fixes and native `QuotaExceededError` support. Maximum compatibility date: `2026-12-30` (future UTC dates still rejected).
