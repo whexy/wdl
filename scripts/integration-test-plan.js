@@ -58,6 +58,7 @@ export const SLOW_FIRST_FILES = [
   "cli-multi-env.test.js",
   "runtime-eviction.test.js",
   "queue-native-dispatch.test.js",
+  "assets-serving.test.js",
   "assets-binding.test.js",
   "http-features.test.js",
   "routing-admin.test.js",
