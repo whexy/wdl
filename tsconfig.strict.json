@@ -13,6 +13,7 @@
     "runtime/**/*.js",
     "gateway/**/*.js",
     "system-workers/s3-cleanup/src/**/*.js",
+    "system-workers/admin-panel/src/**/*.js",
     "types/**/*.d.ts"
   ]
 }

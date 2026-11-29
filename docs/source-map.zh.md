@@ -126,6 +126,7 @@
 | Path | 责任 |
 |---|---|
 | `system-workers/s3-cleanup/` | post-delete ASSETS cleanup 的 permanent `__system__` worker。它消费 `worker-delete-s3-cleanup`，在 D1 中持久化 task state，并用 cron replay。 |
+| `system-workers/admin-panel/` | 可选的 `__system__` worker，提供运维 admin 页面，并在同源下把 `/api/*` 转发给 Control。 |
 | `test-workers/` | Integration-owned worker fixtures。测试可以依赖它们的精确形状；`ai-*` fixtures 覆盖 tenant facade、SDK compatibility 和 fake official-provider protocols。 |
 | `examples/` | 手工 demo 和 reference projects。测试不应悄悄依赖它们，除非 fixture 明确迁入 `test-workers/`。 |
 | `scripts/run-integration-tests.js` | Integration worker-pool runner。 |

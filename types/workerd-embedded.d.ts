@@ -67,3 +67,9 @@ declare module "runtime-ai-client-source" {
   const source: string;
   export default source;
 }
+
+// Wrangler bundles `.html` imports as Text modules (system-workers/admin-panel).
+declare module "*.html" {
+  const source: string;
+  export default source;
+}

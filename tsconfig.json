@@ -43,6 +43,7 @@
     "do-runtime/**/*.js",
     "d1-runtime/**/*.js",
     "system-workers/s3-cleanup/src/**/*.js",
+    "system-workers/admin-panel/src/**/*.js",
     "types/**/*.d.ts"
   ],
   "exclude": [
