@@ -40,8 +40,10 @@ function jsonError(status, error, message) {
   return Response.json({ error, message }, { status, headers: BASE_SECURITY_HEADERS });
 }
 
+// Like the CLI's control URL, CONTROL_URL may carry a path prefix when an edge
+// serves Control under one (for example `/_control`).
 /** @param {unknown} value */
-function controlOrigin(value) {
+function controlBase(value) {
   if (typeof value !== "string" || !value) return null;
   let url;
   try {
@@ -50,7 +52,7 @@ function controlOrigin(value) {
     return null;
   }
   if (url.protocol !== "https:" && url.protocol !== "http:") return null;
-  return url.origin;
+  return { origin: url.origin, prefix: url.pathname.replace(/\/+$/, "") };
 }
 
 /** @param {string} nonce */
@@ -99,15 +101,17 @@ async function relay(request, url, env) {
   if (!request.headers.has("x-admin-token")) {
     return jsonError(401, "missing_admin_token", "X-Admin-Token is required");
   }
-  const origin = controlOrigin(env.CONTROL_URL);
-  if (!origin) {
+  const base = controlBase(env.CONTROL_URL);
+  if (!base) {
     return jsonError(503, "control_url_not_configured", "CONTROL_URL is not a valid http(s) URL");
   }
 
-  // The raw pathname keeps percent-encoded segments (R2 object keys) intact;
-  // the upstream origin is fixed, so the path cannot change the destination.
-  const target = new URL(origin);
-  target.pathname = url.pathname.slice(API_PREFIX.length - 1);
+  // The raw pathname keeps percent-encoded segments (R2 object keys) intact,
+  // and URL parsing has already resolved dot segments, so the path stays
+  // under the Control prefix. Behind a path-routing edge, leaving it would
+  // carry the operator's token to whatever else that edge serves.
+  const target = new URL(base.origin);
+  target.pathname = base.prefix + url.pathname.slice(API_PREFIX.length - 1);
   target.search = url.search;
 
   const headers = new Headers();
