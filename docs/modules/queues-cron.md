@@ -272,6 +272,13 @@ entry fields so the redis-proxy producer and scheduler consumer cannot drift.
 Indexes are not authority. Writers add index entries, and scheduler reconcile owns stale
 cleanup after proving the referenced key is absent.
 
+Control's `GET /ns/<ns>/queues` is a read-only operator view. It derives queue names from
+the namespace's active bundles (producer bindings, consumer entries, and their
+dead-letter targets), then reads each queue's main stream length, `XINFO GROUPS`,
+delayed ZSET cardinality, and dead-letter and orphan stream lengths from DB 1 in one
+read-only Lua snapshot per 64 queues. It does not read the `queue:index:*` sets or the
+`queue-consumer:*` projections, and it never creates groups or mutates queue state.
+
 ## Ownership / Concurrency / Failure Semantics
 
 Cron:
