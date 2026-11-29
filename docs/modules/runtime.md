@@ -154,6 +154,11 @@ budgets before base64 response encoding.
 WDL does not configure workerd's bundled native KV service; its KV storage remains
 owned by redis-proxy, not native Durable Object SQLite or blob storage.
 
+Control's operator KV reads also go through these routes: they call system-runtime's
+redis-proxy `/kv/list` and `/kv/get-with-metadata` with the namespace from the
+authorized Control path, so they share the binding's cursor, key limits, and
+stored-size checks instead of reading the DB 1 buckets directly.
+
 ## Binding Surface Contracts
 
 KV supports the common `KVNamespace` calls: `get`, batch `get`, `getWithMetadata`, batch

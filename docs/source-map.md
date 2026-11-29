@@ -41,7 +41,7 @@ are outside this map unless they own runtime or deployable service behavior.
 | `runtime/assets.js` | ASSETS manifest cache, Cloudflare-default asset matching, and anonymous origin reads, shared by pre-Worker serving and `env.ASSETS.fetch()`. |
 | `runtime/lib.js` | Pure runtime helpers such as bundle-to-worker-code, byte normalization, and dispatch body normalization. |
 | `control/index.js` | Thin HTTP dispatcher on system-runtime `:8082`; delegates to handlers after auth. |
-| `control/handlers/` | Endpoint handlers for deploy, promote, versions, workers, namespaces, delete, secrets, hosts, reload, auth tokens, D1, R2, AI providers/credentials, workflows, log tail, and the read-only Durable Object and queue views. |
+| `control/handlers/` | Endpoint handlers for deploy, promote, versions, workers, namespaces, delete, secrets, hosts, reload, auth tokens, D1, R2, AI providers/credentials, workflows, log tail, and the read-only Durable Object, queue, and KV views. |
 | `control/shared.js` | Control singletons, auth wrapper, Redis publish helpers, state-bound workflow transport wiring, and shared lifecycle/delete helpers. Direct `state.*` access belongs here or in the dispatcher. |
 | `control/errors.js`, `control/json-body.js`, `control/optimistic.js` | Pure Control error-response and bounded JSON request-body contracts plus the strict `WatchError`/Redis-session adapter over the shared optimistic retry loop, re-exported by `control/shared.js`. |
 | `control/workflows-client.js` | Internal Control-to-Workflows POST transport with explicit caller-owned timeout selection; callers own endpoint-specific response interpretation. |

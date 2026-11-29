@@ -61,6 +61,8 @@ KV 是最直接的例子。Runtime 把 `KV` 导出成 named entrypoint，并用 
 
 WDL 不配置 workerd 自带的 native KV service；KV 存储仍由 redis-proxy 拥有，不使用 native Durable Object SQLite 或 blob storage。
 
+Control 的 operator KV 读取同样经过这些 route：它们会用已授权 Control 路径中的 namespace 调用 system-runtime 的 redis-proxy `/kv/list` 和 `/kv/get-with-metadata`，因此与 binding 共享 cursor、key 限制和 stored-size 检查，而不是直接读取 DB 1 bucket。
+
 ## Binding Surface 合同
 
 KV 支持常用 `KVNamespace` 调用：`get`、batch `get`、`getWithMetadata`、batch `getWithMetadata`、`put`、`delete` 和 `list`。`get` 支持 text、JSON、arrayBuffer 和 stream 形状；batch read 支持 text 和 JSON。Runtime shim 在 proxy 前把 value 限制到 25 MiB，stream value 也用同一个 cap 读取。所有 KV 操作的 key 都在 redis-proxy 边界限制为 512 个 UTF-8 字节，包括 list prefix 和 batch read。`put()` 的 expiration 与 expiration-TTL 必须是正的 JavaScript safe integer；proxy 会原子执行带过期时间的 value-only 写入与 stale metadata 删除。redis-proxy 会在持久化 metadata 前使用 metadata reader 同一个 Rust JSON parser 校验其 bytes，不支持的 JSON 不会把后续 metadata read 变成永久 host failure。Serialized metadata JSON 在 Runtime Base64/header allocation 前以及 redis-proxy persistence 前都会限制为 1024 个 UTF-8 bytes；persisted read 会独立执行同一上限，并对超限的 legacy 或 repair-written metadata fail closed。`list()` 基于 Redis `HSCAN`，不是 Cloudflare 有序 B-tree：key 不排序，cursor 是 opaque WDL cursor，并发写可能乱序出现或被再次看到。`list_complete: false` 的页面可能少于 `limit` 个 key，甚至为空；调用方必须使用返回的 cursor 继续分页，直到 `list_complete` 为 true。`limit` 上限是 1000。`cacheTtl` 只是 API shape；没有 Cloudflare edge read cache 或 global eventual-consistency window。

@@ -224,6 +224,9 @@ const ACCESS_CASES = [
   { kind: "ops-observer", action: "r2.object.get", ns: "tenant-foo", expect: E("action_not_in_scope") },
   { kind: "ops-observer", action: "do.object.list", ns: "tenant-foo", expect: EXPECT_OK },
   { kind: "ops-observer", action: "queue.list", ns: "tenant-foo", expect: EXPECT_OK },
+  { kind: "ops-observer", action: "kv.namespace.list", ns: "tenant-foo", expect: EXPECT_OK },
+  { kind: "ops-observer", action: "kv.key.list", ns: "tenant-foo", expect: EXPECT_OK },
+  { kind: "ops-observer", action: "kv.value.get", ns: "tenant-foo", expect: E("action_not_in_scope") },
   // KEY regression: ops-observer must NOT short-circuit red line 1 — falls
   // through to ROLES.actions, where worker.deploy is missing.
   { kind: "ops-observer", action: "worker.deploy", ns: "__system__", expect: E("action_not_in_scope") },
@@ -250,6 +253,7 @@ const ACCESS_CASES = [
   { kind: "platform", action: "namespace.list", ns: undefined, principalNs: "__platform__", expect: E("ns_not_in_scope") },
   { kind: "platform", action: "do.object.list", ns: "__platform__", principalNs: "__platform__", expect: EXPECT_OK },
   { kind: "platform", action: "queue.list", ns: "__platform__", principalNs: "__platform__", expect: EXPECT_OK },
+  { kind: "platform", action: "kv.value.get", ns: "__platform__", principalNs: "__platform__", expect: EXPECT_OK },
 
   // platform-observer: bound, read-only
   { kind: "platform-observer", action: "worker.versions.read", ns: "__platform__", principalNs: "__platform__", expect: EXPECT_OK },
@@ -265,6 +269,8 @@ const ACCESS_CASES = [
   { kind: "platform-observer", action: "r2.object.get", ns: "__platform__", principalNs: "__platform__", expect: E("action_not_in_scope") },
   { kind: "platform-observer", action: "do.object.list", ns: "__platform__", principalNs: "__platform__", expect: EXPECT_OK },
   { kind: "platform-observer", action: "queue.list", ns: "__platform__", principalNs: "__platform__", expect: EXPECT_OK },
+  { kind: "platform-observer", action: "kv.key.list", ns: "__platform__", principalNs: "__platform__", expect: EXPECT_OK },
+  { kind: "platform-observer", action: "kv.value.get", ns: "__platform__", principalNs: "__platform__", expect: E("action_not_in_scope") },
   { kind: "platform-observer", action: "secret.write", ns: "__platform__", principalNs: "__platform__", expect: E("action_not_in_scope") },
   { kind: "platform-observer", action: "d1.execute", ns: "__platform__", principalNs: "__platform__", expect: E("action_not_in_scope") },
 
@@ -279,6 +285,10 @@ const ACCESS_CASES = [
   { kind: "ns", action: "do.object.list", ns: "tenant-bar", principalNs: "tenant-foo", expect: E("ns_not_in_scope") },
   { kind: "ns", action: "queue.list", ns: "tenant-foo", principalNs: "tenant-foo", expect: EXPECT_OK },
   { kind: "ns", action: "queue.list", ns: "tenant-bar", principalNs: "tenant-foo", expect: E("ns_not_in_scope") },
+  { kind: "ns", action: "kv.namespace.list", ns: "tenant-foo", principalNs: "tenant-foo", expect: EXPECT_OK },
+  { kind: "ns", action: "kv.key.list", ns: "tenant-foo", principalNs: "tenant-foo", expect: EXPECT_OK },
+  { kind: "ns", action: "kv.value.get", ns: "tenant-foo", principalNs: "tenant-foo", expect: EXPECT_OK },
+  { kind: "ns", action: "kv.value.get", ns: "tenant-bar", principalNs: "tenant-foo", expect: E("ns_not_in_scope") },
   { kind: "ns", action: "ai.provider.read", ns: "tenant-foo", principalNs: "tenant-foo", expect: EXPECT_OK },
   { kind: "ns", action: "ai.provider.write", ns: "tenant-foo", principalNs: "tenant-foo", expect: EXPECT_OK },
   { kind: "ns", action: "ai.model.list", ns: "tenant-foo", principalNs: "tenant-foo", expect: EXPECT_OK },
@@ -305,6 +315,7 @@ const ACCESS_CASES = [
   { kind: "token-issuer", action: "namespace.list", ns: undefined, expect: E("action_not_in_scope") },
   { kind: "token-issuer", action: "do.object.list", ns: "tenant-foo", expect: E("action_not_in_scope") },
   { kind: "token-issuer", action: "queue.list", ns: "tenant-foo", expect: E("action_not_in_scope") },
+  { kind: "token-issuer", action: "kv.value.get", ns: "tenant-foo", expect: E("action_not_in_scope") },
   { kind: "token-issuer", action: "ai.provider.read", ns: "tenant-foo", expect: E("action_not_in_scope") },
   { kind: "token-issuer", action: "ai.provider.write", ns: "tenant-foo", expect: E("action_not_in_scope") },
   { kind: "token-issuer", action: "ai.model.list", ns: "tenant-foo", expect: E("action_not_in_scope") },
@@ -839,6 +850,7 @@ test("actionCategory: buckets cover all KNOWN_ACTIONS prefixes", () => {
   assert.equal(actionCategory("r2.object.get"), "r2");
   assert.equal(actionCategory("do.object.list"), "do");
   assert.equal(actionCategory("queue.list"), "queue");
+  assert.equal(actionCategory("kv.value.get"), "kv");
   assert.equal(actionCategory("ai.provider.write"), "ai");
   assert.equal(actionCategory("host.write"), "host");
   assert.equal(actionCategory("auth.token.issue"), "auth_token");
