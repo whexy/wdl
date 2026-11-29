@@ -12,6 +12,7 @@ import {
 import { decodePatternProjection } from "shared-route-projection";
 import { PLATFORM_TIER_RESERVED_NS, ROLES } from "shared-auth-roles";
 import { errorMessage } from "shared-errors";
+import { SESSION_POLICY_PRESERVE, isSessionPolicyMode } from "shared-worker-contract";
 export const NS_RE = new RegExp(`^${NS_PATTERN}$`);
 export const MAX_QUEUE_DELAY_SECONDS = 86_400;
 const WORKERD_DEPENDENCY_VERSION_RE = /^1\.(\d{4})(\d{2})(\d{2})\.(\d+)$/;
@@ -67,6 +68,34 @@ export function parseBundleMeta(raw, { ns, worker, version, makeError }) {
     fail(new TypeError("__meta__ must be a JSON object"));
   }
   return /** @type {Record<string, unknown>} */ (parsed);
+}
+
+// Bundles persisted before the session-policy rename carry the retired
+// `durableObjectRollout` field; both are read permanently because secret
+// bumps copy __meta__ verbatim.
+const SESSION_POLICY_META_FIELDS = ["sessionPolicy", "durableObjectRollout"];
+
+/**
+ * @param {Record<string, unknown>} meta
+ * @returns {string | null} The first session-policy field holding a non-mode value.
+ */
+export function invalidSessionPolicyMetaField(meta) {
+  for (const field of SESSION_POLICY_META_FIELDS) {
+    if (meta[field] !== undefined && !isSessionPolicyMode(meta[field])) return field;
+  }
+  return null;
+}
+
+/**
+ * @param {Record<string, unknown>} meta
+ * @returns {"preserve" | "restart"}
+ */
+export function sessionPolicyModeFromMeta(meta) {
+  for (const field of SESSION_POLICY_META_FIELDS) {
+    const mode = meta[field];
+    if (isSessionPolicyMode(mode)) return /** @type {"preserve" | "restart"} */ (mode);
+  }
+  return SESSION_POLICY_PRESERVE;
 }
 
 /**
@@ -626,8 +655,9 @@ export function parseControlRoute(pathname, method) {
         if (verb === "secrets"  && method === "GET")  return withAction(route, "secret.read");
         if (["deploy", "promote", "delete", "versions", "secrets"].includes(verb)) return route;
       }
-      if (segs.length === 6 && verb === "versions" && method === "DELETE") {
-        return withAction(route, "worker.versions.delete");
+      if (segs.length === 6 && verb === "versions") {
+        if (method === "GET")    return withAction(route, "worker.versions.read");
+        if (method === "DELETE") return withAction(route, "worker.versions.delete");
       }
       if (segs.length === 6 && verb === "secrets") {
         if (method === "PUT")    return withAction(route, "secret.write");

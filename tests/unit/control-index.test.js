@@ -157,6 +157,25 @@ test("control dispatcher authorizes GET /namespaces as namespace.list without a 
   assert.deepEqual(state.handlerCalls, [{ method: "GET", requestId: "rid-control-index" }]);
 });
 
+test("control dispatcher authorizes single-version GET as worker.versions.read", async () => {
+  const state = resetControlIndexState();
+
+  const response = await controlIndex.fetch(
+    new Request("https://ctl.example/ns/demo/worker/api/versions/v3"),
+    {},
+    /** @type {import("@cloudflare/workers-types").ExecutionContext} */ ({})
+  );
+
+  assert.equal(response.status, 200);
+  assert.deepEqual(state.authCalls, [{
+    routeInfo: { action: "worker.versions.read", ns: "demo" },
+    requestId: "rid-control-index",
+  }]);
+  assert.equal(state.handlerCalls.length, 1);
+  assert.equal(state.handlerCalls[0].method, "GET");
+  assert.deepEqual(state.handlerCalls[0].subPath, ["v3"]);
+});
+
 for (const action of ["deploy", "promote", "delete"]) {
   test(`control dispatcher rejects ops ${action} suffixes without calling a handler`, async () => {
     for (const suffix of ["extra", "extra/more"]) {

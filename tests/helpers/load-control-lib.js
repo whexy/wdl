@@ -45,6 +45,7 @@ export async function compileControlGraph(opts = {}) {
     [/from "shared-auth-roles"/g, `from ${JSON.stringify(sharedAuthRolesUrl)}`],
     [/from "shared-errors"/g, `from ${JSON.stringify(SHARED_ERRORS_URL)}`],
     [/from "shared-route-projection"/g, `from ${JSON.stringify(SHARED_ROUTE_PROJECTION_URL)}`],
+    [/from "shared-worker-contract"/g, `from ${JSON.stringify(WORKER_CONTRACT_URL)}`],
   ]);
 
   const bindingsUrl = freshRepositoryModuleDataUrl("control/bindings.js", [

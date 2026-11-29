@@ -1191,6 +1191,7 @@ test("parseControlRoute: known endpoints map to action", () => {
   assertAuthRoute("/ns/foo/worker/bar/promote", "POST", { action: "worker.promote", ns: "foo" });
   assertAuthRoute("/ns/foo/worker/bar/delete", "POST", { action: "worker.delete", ns: "foo" });
   assertAuthRoute("/ns/foo/worker/bar/versions", "GET", { action: "worker.versions.read", ns: "foo" });
+  assertAuthRoute("/ns/foo/worker/bar/versions/v3", "GET", { action: "worker.versions.read", ns: "foo" });
   assertAuthRoute("/ns/foo/worker/bar/versions/v3", "DELETE", { action: "worker.versions.delete", ns: "foo" });
   assertAuthRoute("/ns/foo/worker/bar/secrets", "GET", { action: "secret.read", ns: "foo" });
   assertAuthRoute("/ns/foo/worker/bar/secrets/X", "PUT", { action: "secret.write", ns: "foo" });
@@ -1333,6 +1334,8 @@ test("parseControlRoute: trailing junk on known prefix has no action", () => {
   }
   assert.deepEqual(parseControlRoute("/auth/delegated-tokens/extra", "POST"), {});
   assertNoAuthAction("/ns/foo/worker/bar/versions/v1/extra", "DELETE");
+  assertNoAuthAction("/ns/foo/worker/bar/versions/v1/extra", "GET");
+  assertNoAuthAction("/ns/foo/worker/bar/versions/v1", "PUT");
   assertNoAuthAction("/ns/foo/d1/databases/main/query/extra", "POST");
   assertNoAuthAction("/ns/foo/r2/buckets/uploads/objects", "DELETE");
   // GET /ns/<ns>/secrets/<key> is not a real endpoint
