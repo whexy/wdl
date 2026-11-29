@@ -96,9 +96,11 @@ export {
   d1DatabaseReferrersKey,
   doObjectRegistryKey,
   encodeReferrerMember,
+  invalidSessionPolicyMetaField,
   parseBundleMeta,
   parsePatternProjection,
   referrersKey,
+  sessionPolicyModeFromMeta,
   workersIndexKey,
   workflowDefsKey,
 } from ${JSON.stringify(productionControlLibUrl)};
@@ -160,6 +162,7 @@ const { handle: handleVersions } = await importControlHandler("control/handlers/
     "shared-worker-contract": workerContractUrl,
     "shared-secret-keys": sharedSecretKeysUrl,
     "shared-redis": sharedRedisUrl,
+    "shared-assets-manifest": repositoryFileUrl("shared/assets-manifest.js"),
   },
 });
 

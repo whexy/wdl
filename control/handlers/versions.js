@@ -4,6 +4,7 @@ import {
   assertWorkflowDeleteAllowed,
   buildS3CleanupTaskId, recordCleanupIntentOrWarn,
   ControlAbort, codedErrorLogFields, controlAbortResponse,
+  errorMessage,
   requireControlLog,
   requireControlRedis,
   runOptimistic,
@@ -13,7 +14,9 @@ import {
   extractD1Refs,
   extractOutgoingRefs, formatReferrerBlocker,
   bundleAssetPrefix,
+  invalidSessionPolicyMetaField,
   parseBundleMeta,
+  sessionPolicyModeFromMeta,
   workflowDefsKey,
 } from "control-lib";
 import {
@@ -32,6 +35,7 @@ import {
   workerVersionsKey,
 } from "shared-worker-contract";
 import { workerSecretsKey } from "shared-secret-keys";
+import { ASSETS_MANIFEST_FIELD, parseAssetsManifest } from "shared-assets-manifest";
 
 const MAX_DELETE_ATTEMPTS = 5;
 const VERSION_DELETE_SIBLING_READ_BATCH_SIZE = 32;
@@ -49,6 +53,9 @@ class VersionDeleteError extends ControlAbort {}
 export async function handle({ method, ns, name, subPath, principal, requestId }) {
   if (method === "GET" && subPath.length === 0) {
     return handleGet({ ns, name });
+  }
+  if (method === "GET" && subPath.length === 1) {
+    return handleGetVersion({ ns, name, version: subPath[0] });
   }
   if (method === "DELETE" && subPath.length === 1) {
     return handleDelete({
@@ -72,6 +79,141 @@ async function handleGet({ ns, name }) {
     .filter((version) => parseVersion(version) !== null)
     .map((version) => ({ version, active: version === snapshot.field }));
   return jsonResponse(200, { namespace: ns, name, versions });
+}
+
+/** @param {{ ns: string, name: string, version: string }} args */
+async function handleGetVersion({ ns, name, version }) {
+  if (parseVersion(version) == null) {
+    return jsonError(400, "invalid_version", `Version must be "v<int>", got ${JSON.stringify(version)}`);
+  }
+  const redis = requireControlRedis();
+  const notFound = () => controlAbortResponse(new ControlAbort(404, "version_not_found", {
+    message: `Version ${version} of ${ns}/${name} is not retained`,
+    namespace: ns, name, version,
+  }));
+
+  const snapshot = await redis.hGetAndZRange(
+    routesKey(ns),
+    name,
+    workerVersionsKey(ns, name),
+    0,
+    -1
+  );
+  if (!snapshot.members.includes(version)) return notFound();
+
+  const [rawMeta = null, rawAssets = null] = await redis.hMGet(
+    bundleKey(ns, name, version),
+    ["__meta__", ASSETS_MANIFEST_FIELD]
+  );
+  // Version delete removes the index member and the bundle in one EXEC, so a
+  // missing bundle is corruption only while the index still names it.
+  if (rawMeta == null) {
+    const retained = await redis.zRange(workerVersionsKey(ns, name), 0, -1);
+    if (!retained.includes(version)) return notFound();
+  }
+
+  try {
+    const config = versionConfigFromMeta(ns, name, version, rawMeta, rawAssets);
+    return jsonResponse(200, {
+      namespace: ns,
+      name,
+      version,
+      active: snapshot.field === version,
+      ...config,
+    });
+  } catch (err) {
+    if (err instanceof ControlAbort) return controlAbortResponse(err);
+    throw err;
+  }
+}
+
+/**
+ * @param {string} ns @param {string} name @param {string} version
+ * @param {string} stage @param {string} [detail]
+ */
+function corruptVersionMeta(ns, name, version, stage, detail) {
+  return new ControlAbort(500, "corrupt_meta", {
+    message: `Corrupt __meta__ for ${ns}/${name}/${version}`,
+    namespace: ns, name, version, stage,
+    ...(detail ? { detail } : {}),
+  });
+}
+
+/**
+ * @param {string} ns @param {string} name @param {string} version
+ * @param {unknown} rawMeta @param {string | null} rawAssets
+ */
+function versionConfigFromMeta(ns, name, version, rawMeta, rawAssets) {
+  const meta = parseBundleMeta(rawMeta, {
+    ns,
+    worker: name,
+    version,
+    makeError: ({ reason }) => corruptVersionMeta(ns, name, version, "bundle_meta_parse", reason),
+  });
+  /** @param {string} field */
+  const corrupt = (field) => corruptVersionMeta(ns, name, version, `${field}_shape`);
+  /** @param {string} field @returns {unknown[]} */
+  const list = (field) => {
+    const value = meta[field];
+    if (value === undefined) return [];
+    if (!Array.isArray(value)) throw corrupt(field);
+    return value;
+  };
+  /** @param {string} field @returns {Record<string, unknown>} */
+  const record = (field) => {
+    const value = meta[field];
+    if (value === undefined) return {};
+    if (!value || typeof value !== "object" || Array.isArray(value)) throw corrupt(field);
+    return /** @type {Record<string, unknown>} */ (value);
+  };
+
+  if (typeof meta.mainModule !== "string") throw corrupt("mainModule");
+  /** @type {Record<string, string>} */
+  const modules = {};
+  for (const [path, spec] of Object.entries(record("modules"))) {
+    const type = spec && typeof spec === "object" ? /** @type {{ type?: unknown }} */ (spec).type : undefined;
+    if (typeof type !== "string") throw corrupt("modules");
+    modules[path] = type;
+  }
+  const compatibilityDate = meta.compatibilityDate ?? null;
+  if (compatibilityDate !== null && typeof compatibilityDate !== "string") {
+    throw corrupt("compatibilityDate");
+  }
+  if (meta.workersDev !== undefined && typeof meta.workersDev !== "boolean") {
+    throw corrupt("workersDev");
+  }
+  const invalidPolicyField = invalidSessionPolicyMetaField(meta);
+  if (invalidPolicyField) throw corrupt(invalidPolicyField);
+
+  let assets = null;
+  if (rawAssets != null) {
+    let files;
+    try {
+      ({ files } = parseAssetsManifest(rawAssets, { ns, worker: name }));
+    } catch (err) {
+      throw corruptVersionMeta(ns, name, version, "assets_manifest_parse", errorMessage(err));
+    }
+    let totalBytes = 0;
+    for (const { size } of files.values()) totalBytes += size;
+    assets = { fileCount: files.size, totalBytes };
+  }
+
+  return {
+    mainModule: meta.mainModule,
+    modules,
+    compatibilityDate,
+    compatibilityFlags: list("compatibilityFlags"),
+    bindings: record("bindings"),
+    vars: record("vars"),
+    routes: list("routes"),
+    workersDev: meta.workersDev !== false,
+    crons: list("crons"),
+    queueConsumers: list("queueConsumers"),
+    sessionPolicy: sessionPolicyModeFromMeta(meta),
+    exports: list("exports"),
+    workflows: list("workflows"),
+    assets,
+  };
 }
 
 /** @param {{ ns: string, name: string, version: string, principal?: AccessPrincipal | null, requestId: string }} args */

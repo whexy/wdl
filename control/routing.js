@@ -6,8 +6,10 @@ import { runOptimistic } from "control-shared";
 import {
   d1DatabaseKey,
   extractD1Refs, extractOutgoingRefs,
+  invalidSessionPolicyMetaField,
   parseBundleMeta,
   parsePatternProjection,
+  sessionPolicyModeFromMeta,
 } from "control-lib";
 import {
   cronWorkerKey,
@@ -27,7 +29,6 @@ import {
   DECLARED_HOSTS_KEY,
   DECLARED_HOSTS_REVISION_KEY,
   SESSION_POLICY_CHANNEL,
-  SESSION_POLICY_PRESERVE,
   SESSION_POLICY_RESTART,
   NAMESPACES_KEY,
   PATTERNS_CHANNEL,
@@ -42,7 +43,6 @@ import {
   formatVersion,
   hostDeclarationsKey,
   hostsKey,
-  isSessionPolicyMode,
   nextVersionKey,
   nsHostsKey,
   parseSessionPolicyProjection,
@@ -281,15 +281,14 @@ function routingBundleMeta(ns, workerName, version, raw) {
       { field: "workersDev" }
     );
   }
-  for (const field of ["sessionPolicy", "durableObjectRollout"]) {
-    if (meta[field] !== undefined && !isSessionPolicyMode(meta[field])) {
-      throw new RoutingError(
-        500,
-        "corrupt_meta",
-        `Corrupt __meta__ for ${ns}/${workerName}/${version}`,
-        { field }
-      );
-    }
+  const invalidPolicyField = invalidSessionPolicyMetaField(meta);
+  if (invalidPolicyField) {
+    throw new RoutingError(
+      500,
+      "corrupt_meta",
+      `Corrupt __meta__ for ${ns}/${workerName}/${version}`,
+      { field: invalidPolicyField }
+    );
   }
   return /** @type {BundleMeta} */ (meta);
 }
@@ -307,15 +306,6 @@ function assertRoutableWorkersDev(meta, routes) {
     );
   }
   return workersDev;
-}
-
-/** @param {BundleMeta} meta @returns {"preserve" | "restart"} */
-function sessionPolicyModeFromMeta(meta) {
-  // Dual-read: bundles persisted before the session-policy rename carry the
-  // retired durableObjectRollout meta field.
-  if (isSessionPolicyMode(meta.sessionPolicy)) return meta.sessionPolicy;
-  if (isSessionPolicyMode(meta.durableObjectRollout)) return meta.durableObjectRollout;
-  return SESSION_POLICY_PRESERVE;
 }
 
 // Fail closed before the route flips: a DO binding without a storage id, or
