@@ -138,10 +138,17 @@ Key families:
 | `worker:do-storage:<ns>:<worker>` | String | Control | Authoritative pointer from logical worker to current `doStorageId`. | Whole-worker delete removes the pointer; redeploy without the pointer allocates a new storage id. |
 | `worker:session-policy:<ns>:<worker>` | String | Control | Active JSON projection `{version,mode,restartSequence}` committed with the route flip. | Whole-worker delete removes it; a missing projection means default `preserve`. |
 | `worker:session-policy-seq:<ns>:<worker>` | String | Control | Permanent monotonic allocator for restart events. | Survives whole-worker delete so the next restart after recreation cannot reuse a sequence observed by an old Gateway session. |
-| `do:objects:<doStorageId>` | Set | do-runtime | Best-effort registry/tombstone of objects observed under a storage id. | Preserved after whole-worker delete for future platform cleanup; object SQLite state remains in localDisk/EFS. |
+| `do:objects:<doStorageId>` | Set | do-runtime | Best-effort registry/tombstone of objects observed under a storage id. Control reads it read-only for the operator object listing. | Preserved after whole-worker delete for future platform cleanup; object SQLite state remains in localDisk/EFS. |
 | `do:owner:scope:<encoded scope>` | String EX | do-runtime | Authoritative owner lease for `doStorageId:className:shard<N>`. | Redis server `TIME` drives lease expiry; stale owners must not commit. |
 | `do:owner:scope:<encoded scope>:generation` | String | do-runtime | Monotonic generation counter for the owner scope. | Never decremented; stale generations are rejected. |
 | `wf:internal:do-alarm:{<jobId>}:state` and related `wf:internal:do-alarm:*` keys | Hash/ZSET/Set | workflows | Authoritative backend job state for one SQLite alarm row. | Successful delivery, retry exhaustion, explicit delete, and whole-worker cleanup remove the job. |
+
+Control's `GET /ns/<ns>/worker/<name>/durable-objects` is a read-only operator view
+over these keys: the storage pointer, the active bundle's DO bindings, `SCARD` of the
+object registry, and one `SSCAN` page of it. Registry members are do-runtime's
+`<className>:<objectName>:<shard>` grammar with URI-encoded name parts. Because registry
+writes are best-effort, the count and listing can omit objects that exist in storage.
+Alarm jobs stay in Workflows-owned DB 2 and are not part of that view.
 
 Ownership is shard-based:
 

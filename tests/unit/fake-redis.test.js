@@ -45,6 +45,7 @@ function fakeRedisConformanceAdapter(redis, prefix) {
     sIsMember: (key, member) => redis.sIsMember(key, member),
     sCard: (key) => redis.sCard(key),
     sCardMany: (keys) => redis.sCardMany(keys),
+    sCardAndSScan: (key, cursor, count) => redis.sCardAndSScan(key, cursor, count),
     zAdd: (key, score, member) => redis.session((session) => session.multi().zAdd(key, score, member).exec()),
     zRange: (key, start, stop) => redis.zRange(key, start, stop),
     copy: async (src, dst, opts = {}) => Number(await redis.session((session) => session.copy(src, dst, opts))),

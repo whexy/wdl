@@ -1196,6 +1196,7 @@ test("parseControlRoute: known endpoints map to action", () => {
   assertAuthRoute("/ns/foo/worker/bar/secrets", "GET", { action: "secret.read", ns: "foo" });
   assertAuthRoute("/ns/foo/worker/bar/secrets/X", "PUT", { action: "secret.write", ns: "foo" });
   assertAuthRoute("/ns/foo/worker/bar/secrets/X", "DELETE", { action: "secret.delete", ns: "foo" });
+  assertAuthRoute("/ns/foo/worker/bar/durable-objects", "GET", { action: "do.object.list", ns: "foo" });
 });
 
 test("parseControlRoute: classifier output is reserved-ns-agnostic", () => {
@@ -1336,6 +1337,8 @@ test("parseControlRoute: trailing junk on known prefix has no action", () => {
   assertNoAuthAction("/ns/foo/worker/bar/versions/v1/extra", "DELETE");
   assertNoAuthAction("/ns/foo/worker/bar/versions/v1/extra", "GET");
   assertNoAuthAction("/ns/foo/worker/bar/versions/v1", "PUT");
+  assertNoAuthAction("/ns/foo/worker/bar/durable-objects", "POST");
+  assertNoAuthAction("/ns/foo/worker/bar/durable-objects/extra", "GET");
   assertNoAuthAction("/ns/foo/d1/databases/main/query/extra", "POST");
   assertNoAuthAction("/ns/foo/r2/buckets/uploads/objects", "DELETE");
   // GET /ns/<ns>/secrets/<key> is not a real endpoint

@@ -390,6 +390,55 @@ export function doObjectRegistryKey(storageId) {
   return `do:objects:${encodeURIComponent(storageId)}`;
 }
 
+// do-runtime (`do-runtime/object-registry.js`) owns the member grammar
+// `<className>:<objectName>:<shard>` with URI-encoded name parts.
+const DO_REGISTRY_SHARD_COUNT = 16;
+
+/**
+ * @param {string} member
+ * @returns {{ className: string, objectName: string, shard: number } | null}
+ */
+export function parseDoObjectRegistryMember(member) {
+  const parts = member.split(":");
+  if (parts.length !== 3 || !/^(0|[1-9][0-9]?)$/.test(parts[2])) return null;
+  const shard = Number(parts[2]);
+  if (shard >= DO_REGISTRY_SHARD_COUNT) return null;
+  try {
+    return {
+      className: decodeURIComponent(parts[0]),
+      objectName: decodeURIComponent(parts[1]),
+      shard,
+    };
+  } catch {
+    return null;
+  }
+}
+
+// Redis SCAN-family cursors are unsigned 64-bit decimals.
+const SCAN_CURSOR_RE = /^(0|[1-9][0-9]{0,19})$/;
+// Redis rejects SCAN cursors outside unsigned 64-bit range.
+const MAX_SCAN_CURSOR = 2n ** 64n - 1n;
+
+/** @param {unknown} value */
+export function isValidScanCursor(value) {
+  return typeof value === "string" && SCAN_CURSOR_RE.test(value) && BigInt(value) <= MAX_SCAN_CURSOR;
+}
+
+/**
+ * Operator list `limit` query parameter: absent selects the default, values
+ * above the cap clamp to it, and anything but a positive decimal is invalid.
+ * @param {string | null} raw
+ * @param {{ defaultLimit: number, maxLimit: number }} bounds
+ * @returns {number | null}
+ */
+export function parseListLimit(raw, { defaultLimit, maxLimit }) {
+  if (raw === null || raw === "") return defaultLimit;
+  if (!/^[0-9]{1,7}$/.test(raw)) return null;
+  const limit = Number(raw);
+  if (limit < 1) return null;
+  return Math.min(limit, maxLimit);
+}
+
 // ─── Control URL parser ────────────────────────────────────────────
 
 /**
@@ -653,7 +702,8 @@ export function parseControlRoute(pathname, method) {
         if (verb === "delete"   && method === "POST") return withAction(route, "worker.delete");
         if (verb === "versions" && method === "GET")  return withAction(route, "worker.versions.read");
         if (verb === "secrets"  && method === "GET")  return withAction(route, "secret.read");
-        if (["deploy", "promote", "delete", "versions", "secrets"].includes(verb)) return route;
+        if (verb === "durable-objects" && method === "GET") return withAction(route, "do.object.list");
+        if (["deploy", "promote", "delete", "versions", "secrets", "durable-objects"].includes(verb)) return route;
       }
       if (segs.length === 6 && verb === "versions") {
         if (method === "GET")    return withAction(route, "worker.versions.read");

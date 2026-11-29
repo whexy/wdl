@@ -90,6 +90,7 @@ const controlIndex = (await importRepositoryModule("control/index.js", importSpe
   "control-handlers-hosts": handlerUrl,
   "control-handlers-worker-secrets": handlerUrl,
   "control-handlers-versions": handlerUrl,
+  "control-handlers-durable-objects": handlerUrl,
   "control-handlers-deploy": handlerUrl,
   "control-handlers-promote": handlerUrl,
   "control-handlers-workers": handlerUrl,
@@ -174,6 +175,35 @@ test("control dispatcher authorizes single-version GET as worker.versions.read",
   assert.equal(state.handlerCalls.length, 1);
   assert.equal(state.handlerCalls[0].method, "GET");
   assert.deepEqual(state.handlerCalls[0].subPath, ["v3"]);
+});
+
+test("control dispatcher authorizes GET durable-objects as do.object.list", async () => {
+  const state = resetControlIndexState();
+
+  const response = await controlIndex.fetch(
+    new Request("https://ctl.example/ns/demo/worker/api/durable-objects?limit=5"),
+    {},
+    /** @type {import("@cloudflare/workers-types").ExecutionContext} */ ({})
+  );
+
+  assert.equal(response.status, 200);
+  assert.deepEqual(state.authCalls, [{
+    routeInfo: { action: "do.object.list", ns: "demo" },
+    requestId: "rid-control-index",
+  }]);
+  assert.equal(state.handlerCalls.length, 1);
+  assert.equal(state.handlerCalls[0].ns, "demo");
+  assert.equal(state.handlerCalls[0].name, "api");
+  assert.equal(state.handlerCalls[0].url.searchParams.get("limit"), "5");
+
+  const suffixState = resetControlIndexState();
+  const suffix = await controlIndex.fetch(
+    new Request("https://ctl.example/ns/demo/worker/api/durable-objects/extra"),
+    {},
+    /** @type {import("@cloudflare/workers-types").ExecutionContext} */ ({})
+  );
+  assert.equal(suffix.status, 404);
+  assert.deepEqual(suffixState.handlerCalls, []);
 });
 
 for (const action of ["deploy", "promote", "delete"]) {
