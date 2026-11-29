@@ -62,6 +62,7 @@ Host, secret, data, and auth operations:
 | Method | Path | Contract |
 |---|---|---|
 | `GET` / `POST` | `/ns/<ns>/hosts` | Lists or reconciles declared hosts. Reconcile normalizes inputs to canonical ASCII DNS hostnames, rejects platform-domain hosts, and returns 409 when removing a host with live owned patterns. |
+| `GET` | `/namespaces` | Cross-namespace discovery for `ops` and `ops-observer` (action `namespace.list`). Namespaces have no registry, so Control derives the list from bounded `SCAN`s of the namespace-owned DB 0 families `workers:<ns>`, `routes:<ns>`, `secrets:<ns>[:<worker>]`, `hosts:<ns>`, `d1:databases:<ns>`, and `ai:providers:<ns>`, then returns `{ namespaces: [{ name, workers, activeWorkers, namespaceSecrets, hosts, d1Databases, aiProviders }] }` sorted by name. A namespace whose only state is data-plane KV, R2 objects, or token records is not listed. Discovery past 10,000 matched keys returns 503 `namespace_scan_limit_exceeded` without reading counts. |
 | `POST` | `/reload` | Ops-only route resync: rebuilds the declared-host gate from `hosts:<ns>` under the host-declaration revision fence, then publishes `routes:flush ""` and `patterns:invalidate "*"`. The repair incrementally bounds key scans and preflights set cardinalities, rejecting more than 10,000 combined source keys, declaration members, and stale reverse-index keys before member materialization or mutation. |
 | `GET` | `/ns/<ns>/worker/<name>/secrets` | Lists worker-level secret keys only; there is no API that reads secret values back. |
 | `PUT` / `DELETE` | `/ns/<ns>/worker/<name>/secrets/<KEY>` | Mutates one worker-level secret. PUT stores a `WDL-ENC:` envelope; active workers are bumped and promoted to force fresh cold-loads. |
@@ -258,7 +259,8 @@ Auth-specific contract:
   narrowing.
 - `ops-observer` is cross-namespace read-only and intentionally lacks secret value,
   workflow payload, arbitrary SQL, R2 object head/body, token-list, and write
-  permissions.
+  permissions. It may list namespaces through `/namespaces`; namespace-bound roles
+  cannot, because the action carries no namespace for them to be scoped to.
 - Bound roles must self-cohere with stored `ns`: tenant roles bind tenant namespaces,
   platform roles bind platform-tier reserved namespaces, and unbound ops roles must not
   store `ns`.

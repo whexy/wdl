@@ -28,6 +28,7 @@ export const OPS_KINDS = new Set(["ops", "ops-observer"]);
 // (non-wildcard) must be ∈ this set (sanity test asserts).
 export const KNOWN_ACTIONS = new Set([
   "diagnostic.whoami",
+  "namespace.list",
   "worker.deploy", "worker.promote", "worker.delete",
   "worker.versions.read", "worker.versions.delete", "worker.list",
   "worker.logs.tail",
@@ -89,6 +90,7 @@ export const ROLES = {
   // shrinks it to read-only.
   "ops-observer": {
     actions: [
+      "namespace.list",
       "worker.list", "worker.versions.read",
       "workflow.list",
       "d1.list", "d1.migrate.read",
@@ -181,7 +183,7 @@ export function actionCategory(action) {
   const dot = action.indexOf(".");
   if (dot < 0) return "unknown";
   const prefix = action.slice(0, dot);
-  return ["diagnostic", "worker", "workflow", "secret", "d1", "r2", "ai", "host", "system"].includes(prefix)
+  return ["diagnostic", "namespace", "worker", "workflow", "secret", "d1", "r2", "ai", "host", "system"].includes(prefix)
     ? prefix
     : "unknown";
 }

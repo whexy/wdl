@@ -430,6 +430,7 @@ const REDIS_COMMAND_LABELS = new Set([
   "PUBLISH",
   "SADD",
   "SCARD",
+  "SCARD_HLEN_PIPELINE",
   "SCARD_PIPELINE",
   "SCAN",
   "SET",

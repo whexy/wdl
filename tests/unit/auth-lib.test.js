@@ -204,12 +204,14 @@ const ACCESS_CASES = [
   { kind: "ops", action: "auth.token.issue", ns: undefined, expect: EXPECT_OK },
   { kind: "ops", action: "auth.delegated_token.issue", ns: undefined, expect: EXPECT_OK },
   { kind: "ops", action: "system.reload", ns: undefined, expect: EXPECT_OK },
+  { kind: "ops", action: "namespace.list", ns: undefined, expect: EXPECT_OK },
   { kind: "ops", action: "anything-not-known", ns: "tenant-foo", expect: EXPECT_OK },
 
   // ops-observer: cross-ns observer; reserved-ns red line bypasses but
   // ROLES.actions read-only list narrows it
   { kind: "ops-observer", action: "worker.versions.read", ns: "tenant-foo", expect: EXPECT_OK },
   { kind: "ops-observer", action: "diagnostic.whoami", ns: undefined, expect: EXPECT_OK },
+  { kind: "ops-observer", action: "namespace.list", ns: undefined, expect: EXPECT_OK },
   { kind: "ops-observer", action: "worker.versions.read", ns: "__platform__", expect: EXPECT_OK },
   { kind: "ops-observer", action: "worker.versions.read", ns: "__system__", expect: EXPECT_OK },
   { kind: "ops-observer", action: "workflow.list", ns: "tenant-foo", expect: EXPECT_OK },
@@ -243,6 +245,7 @@ const ACCESS_CASES = [
   { kind: "platform", action: "host.write", ns: "__platform__", principalNs: "__platform__", expect: E("action_not_in_scope") },
   { kind: "platform", action: "auth.token.issue", ns: undefined, principalNs: "__platform__", expect: E("auth_lifecycle_requires_ops") },
   { kind: "platform", action: "system.reload", ns: undefined, principalNs: "__platform__", expect: E("system_action_requires_ops") },
+  { kind: "platform", action: "namespace.list", ns: undefined, principalNs: "__platform__", expect: E("ns_not_in_scope") },
 
   // platform-observer: bound, read-only
   { kind: "platform-observer", action: "worker.versions.read", ns: "__platform__", principalNs: "__platform__", expect: EXPECT_OK },
@@ -282,12 +285,14 @@ const ACCESS_CASES = [
   { kind: "ns", action: "auth.token.issue", ns: undefined, principalNs: "tenant-foo", expect: E("auth_lifecycle_requires_ops") },
   { kind: "ns", action: "auth.delegated_token.issue", ns: undefined, principalNs: "tenant-foo", expect: E("ns_not_in_scope") },
   { kind: "ns", action: "system.reload", ns: undefined, principalNs: "tenant-foo", expect: E("system_action_requires_ops") },
+  { kind: "ns", action: "namespace.list", ns: undefined, principalNs: "tenant-foo", expect: E("ns_not_in_scope") },
   { kind: "ns", action: "unknown-action", ns: "tenant-foo", principalNs: "tenant-foo", expect: E("unknown_action_requires_ops") },
 
   // token-issuer: delegated issue only.
   { kind: "token-issuer", action: "auth.delegated_token.issue", ns: undefined, expect: EXPECT_OK },
   { kind: "token-issuer", action: "auth.token.issue", ns: undefined, expect: E("auth_lifecycle_requires_ops") },
   { kind: "token-issuer", action: "worker.deploy", ns: "tenant-foo", expect: E("action_not_in_scope") },
+  { kind: "token-issuer", action: "namespace.list", ns: undefined, expect: E("action_not_in_scope") },
   { kind: "token-issuer", action: "ai.provider.read", ns: "tenant-foo", expect: E("action_not_in_scope") },
   { kind: "token-issuer", action: "ai.provider.write", ns: "tenant-foo", expect: E("action_not_in_scope") },
   { kind: "token-issuer", action: "ai.model.list", ns: "tenant-foo", expect: E("action_not_in_scope") },
@@ -812,6 +817,7 @@ test("isValidTenantNs vs assertTenantNs: same verdict on every fixture", () => {
 
 test("actionCategory: buckets cover all KNOWN_ACTIONS prefixes", () => {
   assert.equal(actionCategory("diagnostic.whoami"), "diagnostic");
+  assert.equal(actionCategory("namespace.list"), "namespace");
   assert.equal(actionCategory("worker.deploy"), "worker");
   assert.equal(actionCategory("worker.deploy.dry-run"), "worker");
   assert.equal(actionCategory("worker.versions.read"), "worker");

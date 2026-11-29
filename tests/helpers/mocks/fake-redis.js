@@ -508,6 +508,15 @@ export function createFakeRedisClient(state, options = {}) {
         return state.sets.get(key)?.size || 0;
       });
     },
+    /** @param {string[]} setKeys @param {string[]} hashKeys */
+    async sCardManyAndHLenMany(setKeys, hashKeys) {
+      state.commands.push(["sCardManyAndHLenMany", [...setKeys], [...hashKeys]]);
+      for (const key of [...setKeys, ...hashKeys]) expireIfNeeded(state, key, options);
+      return {
+        setCards: setKeys.map((key) => state.sets.get(key)?.size || 0),
+        hashLens: hashKeys.map((key) => Object.keys(state.hashes.get(key) || {}).length),
+      };
+    },
     /** @param {string} key @param {string|string[]} members */
     async sAdd(key, members) {
       if (setMemberValues(members).length === 0) return 0;
@@ -1014,6 +1023,15 @@ export function createFakeRedisSession(state, options = {}) {
         expireIfNeeded(state, key, options);
         return state.sets.get(key)?.size || 0;
       });
+    },
+    /** @param {string[]} setKeys @param {string[]} hashKeys */
+    async sCardManyAndHLenMany(setKeys, hashKeys) {
+      state.commands.push(["sCardManyAndHLenMany", [...setKeys], [...hashKeys]]);
+      for (const key of [...setKeys, ...hashKeys]) expireIfNeeded(state, key, options);
+      return {
+        setCards: setKeys.map((key) => state.sets.get(key)?.size || 0),
+        hashLens: hashKeys.map((key) => Object.keys(state.hashes.get(key) || {}).length),
+      };
     },
     /** @param {string} key */
     async zCard(key) {

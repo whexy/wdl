@@ -73,7 +73,7 @@ ai:provider-credentials:<ns>    Hash, provider alias -> WDL-ENC credential envel
 
 `worker:delete` 是成功 whole-worker delete 的非持久 Gateway notification channel。Normal delete 在删除 active route 和 session policy projection 的同一个 transaction 中 publish `{ns,worker}`；仍有 worker-owned state 需要清理的 residual delete 会重新 publish。Gateway 只用它请求对应 worker 的权威 reconciliation；如果同名 worker 在权威读取观察到 inactive 前已经完成重建，最新 projection 生效，因为 hint 不含 durable incarnation fence。Route invalidation 仍只清 cache，subscriber reconnect 只能在 deleted state 仍可观察时修复漏掉的通知。
 
-`namespaces` 是 active worker gate。有 active worker route 时会加入，最后一个 active worker 删除时可能移除。Namespace-level secrets 和 data-plane state 等资源可以比这个 set membership 活得更久。Auth 在 delegated token issue 时只把它作为 generated-namespace collision 的 best-effort 信号读取，而不是永久 namespace registry。
+`namespaces` 是 active worker gate。有 active worker route 时会加入，最后一个 active worker 删除时可能移除。Namespace-level secrets 和 data-plane state 等资源可以比这个 set membership 活得更久。Auth 在 delegated token issue 时只把它作为 generated-namespace collision 的 best-effort 信号读取，而不是永久 namespace registry。Control 的 `GET /namespaces` 同样不读取它：发现过程扫描 `docs/modules/control-auth.md` 中列出的 namespace 拥有的 key family。
 
 `routes:<ns>` 和 `worker-versions:<ns>:<name>` 只能通过 `shared/worker-contract.js#routesKey` / `#workerVersionsKey`（以及它们的 Rust 镜像 `rust/common/src/worker_contract.rs#routes_key` / `#worker_versions_key`）构造。Control 是唯一 writer；sanctioned reader 是 gateway（route resolution）和 workflows。workflows 有两条读取路径：workflow create / verify 时的 active-export resolution，以及 fired alarm 的 scheduled version 已不再 retained 或 active session policy projection 为 `restart` 时的 internal DO alarm retarget。改 key 语法时必须同时更新 JS helper、Rust helper 和所有 reader。
 
