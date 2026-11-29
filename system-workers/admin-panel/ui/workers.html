@@ -1,0 +1,422 @@
+<script nonce="__CSP_NONCE__">
+"use strict";
+
+// Workers, the worker page, namespace secrets, hosts, and the log tail.
+
+const nsPath = (ns) => `/ns/${enc(ns)}`;
+const workerPath = (ns, name) => `${nsPath(ns)}/worker/${enc(name)}`;
+const workerHash = (ns, name) => `#/ns/${enc(ns)}/workers/${enc(name)}`;
+
+VIEWS.workers = (route) => (route.rest[0] ? renderWorker(route, route.rest[0]) : renderWorkerList(route));
+
+async function renderWorkerList({ ns, view, renderId }) {
+  const body = h("div", null, loading());
+  const refresh = button("Refresh", () => renderWorkerList({ ns, view, renderId }));
+  fill(view, pageHead(["Workers"], refresh), body);
+  let workers;
+  try {
+    ({ workers } = await api(`${nsPath(ns)}/workers`));
+  } catch (err) {
+    if (isCurrent(renderId)) showError(body, err);
+    return;
+  }
+  if (!isCurrent(renderId)) return;
+  const rows = workers.map((worker) => h("tr", null,
+    h("th", { scope: "row", className: "mono" }, h("a", { className: "link", href: workerHash(ns, worker.name) }, worker.name)),
+    cell(worker.activeVersion ?? "inactive", worker.activeVersion ? "mono" : "faint"),
+    countCell(worker.versionCount),
+    cell(worker.hasSecrets ? "yes" : "no", worker.hasSecrets ? "" : "faint"),
+    cell(worker.hasWorkflowDefs ? "yes" : "no", worker.hasWorkflowDefs ? "" : "faint")));
+  fill(body, tableBlock({
+    label: "Workers",
+    columns: [{ label: "Worker" }, { label: "Active" }, { label: "Versions", num: true }, { label: "Secrets" }, { label: "Workflows" }],
+    rows,
+    empty: "No workers",
+  }));
+}
+
+// Sections of the worker page, top to bottom. Each renders into its own
+// block and reloads only itself.
+const WORKER_SECTIONS = [renderVersions, renderWorkerSecrets];
+
+function renderWorker({ ns, view, renderId }, name) {
+  const remove = button("Delete worker", () => deleteWorker(ns, name, remove));
+  fill(view, 
+    pageHead([["Workers", `#/ns/${enc(ns)}/workers`], h("span", { className: "mono" }, name)],
+      linkButton("Tail logs", `#/ns/${enc(ns)}/logs/${enc(name)}`),
+      remove),
+    ...WORKER_SECTIONS.map((section) => {
+      const slot = h("div");
+      section({ ns, name, slot, renderId });
+      return slot;
+    }));
+}
+
+async function renderVersions({ ns, name, slot, renderId }) {
+  fill(slot, block("Versions", loading()));
+  let versions;
+  try {
+    ({ versions } = await api(`${workerPath(ns, name)}/versions`));
+  } catch (err) {
+    if (isCurrent(renderId)) fill(slot, block("Versions", errorLine(err)));
+    return;
+  }
+  if (!isCurrent(renderId)) return;
+  const status = h("div", { className: "status" });
+  const reload = () => renderVersions({ ns, name, slot, renderId });
+  const active = versions.find((v) => v.active)?.version ?? null;
+
+  const rows = versions.toReversed().map(({ version, active: isActive }) => {
+    const promote = button("Promote", async () => {
+      const ok = await confirmAction({
+        title: `Promote ${name} to ${version}?`,
+        body: facts([["Namespace", ns], ["Active", active ?? "none"], ["New", version]]),
+        action: "Promote",
+      });
+      if (!ok) return;
+      await busy(promote, "Promoting…", async () => {
+        try {
+          await api(`${workerPath(ns, name)}/promote`, { method: "POST", body: { version } });
+          await reload();
+        } catch (err) {
+          showError(status, err);
+        }
+      });
+    });
+    const remove = button("Delete", async () => {
+      const ok = await confirmAction({
+        title: `Delete ${name} ${version}?`,
+        body: h("p", null, "Callers and workflow instances that pin this version block the delete."),
+        action: "Delete",
+      });
+      if (!ok) return;
+      await busy(remove, "Deleting…", async () => {
+        try {
+          await api(`${workerPath(ns, name)}/versions/${enc(version)}`, { method: "DELETE" });
+          await reload();
+        } catch (err) {
+          showError(status, err);
+        }
+      });
+    });
+    return h("tr", null,
+      h("th", { scope: "row", className: "mono" }, version),
+      cell(isActive ? "active" : "", isActive ? "" : "faint"),
+      isActive ? cell("") : actionsCell(promote, remove));
+  });
+  fill(slot, tableBlock({
+    title: "Versions",
+    columns: [{ label: "Version" }, { label: "State" }, {}],
+    rows,
+    empty: "No versions",
+    status,
+  }));
+}
+
+// Worker-level and namespace-level secrets share one block shape. A worker
+// secret change deploys and promotes a new version; a namespace secret
+// change applies on each worker's next cold load.
+function secretsBlock({ title, keys, path, consequence, status, reload }) {
+  const setSecret = button("Set secret", async () => {
+    const key = input({ required: true, placeholder: "KEY", "aria-label": "Name", className: "input mono" });
+    const value = h("input", { className: "input", type: "password", autocomplete: "new-password", "aria-label": "Value" });
+    const saved = await openDialog({
+      title,
+      content: [field("Name", key), field("Value", value), h("p", { className: "muted" }, consequence)],
+      submit: "Set",
+      busyLabel: "Saving…",
+      onSubmit: async () => {
+        await api(`${path}/${enc(key.value.trim())}`, { method: "PUT", body: { value: value.value } });
+        return true;
+      },
+    });
+    if (saved) await reload();
+  });
+  const rows = keys.map((key) => {
+    const remove = button("Delete", async () => {
+      const ok = await confirmAction({ title: `Delete ${key}?`, body: h("p", null, consequence), action: "Delete" });
+      if (!ok) return;
+      await busy(remove, "Deleting…", async () => {
+        try {
+          await api(`${path}/${enc(key)}`, { method: "DELETE" });
+          await reload();
+        } catch (err) {
+          showError(status, err);
+        }
+      });
+    });
+    return h("tr", null, h("th", { scope: "row", className: "mono" }, key), actionsCell(remove));
+  });
+  return { setSecret, rows };
+}
+
+async function renderWorkerSecrets({ ns, name, slot, renderId }) {
+  fill(slot, block("Secrets", loading()));
+  const path = `${workerPath(ns, name)}/secrets`;
+  let keys;
+  try {
+    ({ keys } = await api(path));
+  } catch (err) {
+    if (isCurrent(renderId)) fill(slot, block("Secrets", errorLine(err)));
+    return;
+  }
+  if (!isCurrent(renderId)) return;
+  const status = h("div", { className: "status" });
+  const { setSecret, rows } = secretsBlock({
+    title: `Set a secret on ${name}`,
+    keys,
+    path,
+    consequence: "An active worker gets a new version, promoted at once.",
+    status,
+    reload: () => renderWorkerSecrets({ ns, name, slot, renderId }),
+  });
+  fill(slot, tableBlock({
+    title: "Secrets",
+    columns: [{ label: "Name" }, {}],
+    rows,
+    empty: "No secrets",
+    action: setSecret,
+    status,
+  }));
+}
+
+async function deleteWorker(ns, name, btn) {
+  const path = `${workerPath(ns, name)}/delete`;
+  let plan;
+  try {
+    plan = await busy(btn, "Checking…", () => api(`${path}?dry_run=1`, { method: "POST" }));
+  } catch (err) {
+    await notice(`${name} cannot be deleted`, errorLine(err));
+    return;
+  }
+  const impact = facts([
+    ["Active version", plan.activeDeleted ?? "none"],
+    ["Versions", plan.versionsDeleted?.length ? plan.versionsDeleted.join(", ") : "none"],
+    ["Hosts", plan.affectedHosts?.length ? plan.affectedHosts.join(", ") : "none"],
+    ["Queue consumers", plan.queueConsumersRemoved ?? 0],
+    ["Worker secrets", plan.hasWorkerSecrets ? "deleted" : "none"],
+    ["Durable Object storage", plan.durableObjects?.storageRetention?.retained
+      ? `retained (${plan.durableObjects.storageRetention.objects} objects)` : "none"],
+  ]);
+  const reasons = [
+    ...(plan.blockers ?? []).map((b) => b.message ?? JSON.stringify(b)),
+    ...(plan.workflowBlocker ? [plan.workflowBlocker.message ?? JSON.stringify(plan.workflowBlocker)] : []),
+  ];
+  if (reasons.length) {
+    await notice(`${name} cannot be deleted`, impact, h("ul", { className: "error" }, reasons.map((r) => h("li", null, r))));
+    return;
+  }
+  if (plan.noop) {
+    await notice(`${name} has nothing left to delete`);
+    return;
+  }
+  const deleted = await openDialog({
+    title: `Delete ${name}?`,
+    content: [impact],
+    submit: "Delete",
+    busyLabel: "Deleting…",
+    typeToConfirm: name,
+    onSubmit: async () => {
+      await api(path, { method: "POST" });
+      return true;
+    },
+  });
+  if (deleted) location.hash = `#/ns/${enc(ns)}/workers`;
+}
+
+// --- namespace secrets and hosts --------------------------------------------
+
+VIEWS.secrets = async function renderSecrets({ ns, view, renderId }) {
+  const body = h("div", null, loading());
+  fill(view, pageHead(["Secrets"]), body);
+  const path = `${nsPath(ns)}/secrets`;
+  let keys;
+  try {
+    ({ keys } = await api(path));
+  } catch (err) {
+    if (isCurrent(renderId)) showError(body, err);
+    return;
+  }
+  if (!isCurrent(renderId)) return;
+  const status = h("div", { className: "status" });
+  const { setSecret, rows } = secretsBlock({
+    title: `Set a namespace secret on ${ns}`,
+    keys,
+    path,
+    consequence: "Workers pick it up on their next cold load. A worker secret with the same name wins.",
+    status,
+    reload: () => renderSecrets({ ns, view, renderId }),
+  });
+  fill(body, tableBlock({
+    label: "Namespace secrets",
+    columns: [{ label: "Name" }, {}],
+    rows,
+    empty: "No namespace secrets",
+    action: setSecret,
+    status,
+  }));
+};
+
+VIEWS.hosts = async function renderHosts({ ns, view, renderId }) {
+  const body = h("div", null, loading());
+  fill(view, pageHead(["Hosts"]), body);
+  let hosts;
+  try {
+    ({ hosts } = await api(`${nsPath(ns)}/hosts`));
+  } catch (err) {
+    if (isCurrent(renderId)) showError(body, err);
+    return;
+  }
+  if (!isCurrent(renderId)) return;
+  const status = h("div");
+  const area = h("textarea", {
+    className: "input",
+    rows: Math.max(4, hosts.length + 1),
+    spellcheck: false,
+    placeholder: "One host per line",
+    "aria-label": "Declared hosts, one per line",
+  });
+  area.value = hosts.join("\n");
+  const save = h("button", { type: "submit", className: "btn-solid" }, "Save");
+  const form = h("form", {
+    className: "block-body",
+    onsubmit: async (event) => {
+      event.preventDefault();
+      const next = area.value.split(/\s+/).filter(Boolean);
+      const removed = hosts.filter((host) => !next.includes(host));
+      const added = next.filter((host) => !hosts.includes(host));
+      if (removed.length === 0 && added.length === 0) return;
+      const ok = await confirmAction({
+        title: `Update hosts for ${ns}?`,
+        body: facts([
+          ["Add", added.length ? added.join(", ") : "none"],
+          ["Remove", removed.length ? removed.join(", ") : "none"],
+        ]),
+        action: "Save",
+      });
+      if (!ok) return;
+      await busy(save, "Saving…", async () => {
+        try {
+          ({ hosts } = await api(`${nsPath(ns)}/hosts`, { method: "POST", body: { hosts: next } }));
+          area.value = hosts.join("\n");
+          fill(status, h("p", { className: "muted", role: "status" }, "Saved"));
+        } catch (err) {
+          showError(status, err);
+        }
+      });
+    },
+  }, area, status, h("div", { className: "toolbar" }, save));
+  fill(body, h("section", { className: "paper block", "aria-label": "Declared hosts" }, form));
+};
+
+// --- live tail ---------------------------------------------------------------
+
+VIEWS.logs = async function renderLogs({ ns, rest, view, renderId }) {
+  const body = h("div", null, loading());
+  const toggle = button("Start", null, { solid: true });
+  const clear = button("Clear", () => fill(output));
+  const tailStatus = h("span", { className: "muted", role: "status" });
+  const output = h("pre", { className: "log", "aria-live": "off" });
+  fill(view, pageHead(["Logs"], tailStatus, clear, toggle), body);
+  let workers;
+  try {
+    ({ workers } = await api(`${nsPath(ns)}/workers`));
+  } catch (err) {
+    if (isCurrent(renderId)) showError(body, err);
+    return;
+  }
+  if (!isCurrent(renderId)) return;
+  const active = workers.filter((w) => w.activeVersion);
+  if (active.length === 0) {
+    toggle.disabled = true;
+    fill(body, h("section", { className: "paper block" }, h("div", { className: "empty" }, "No active workers")));
+    return;
+  }
+  const wanted = rest[0];
+  const boxes = active.map((w) => h("input", {
+    type: "checkbox",
+    value: w.name,
+    checked: wanted ? w.name === wanted : active.length === 1,
+  }));
+
+  toggle.addEventListener("click", () => {
+    if (state.tail) {
+      stopTail();
+      toggle.textContent = "Start";
+      tailStatus.textContent = "Stopped";
+      return;
+    }
+    const names = boxes.filter((b) => b.checked).map((b) => b.value);
+    if (names.length === 0) {
+      tailStatus.textContent = "Select a worker";
+      return;
+    }
+    toggle.textContent = "Stop";
+    tailStatus.textContent = "Connecting…";
+    tail(ns, names, output, tailStatus).finally(() => { toggle.textContent = "Start"; });
+  });
+
+  fill(body, h("section", { className: "paper block", "aria-label": "Log tail" },
+    h("div", { className: "block-body" },
+      h("div", { className: "checks" }, boxes.map((box) => h("label", { className: "check mono" }, box, box.value)))),
+    output));
+  if (wanted && boxes.some((b) => b.checked)) toggle.click();
+};
+
+function appendLogLine(output, frame) {
+  let payload;
+  try { payload = JSON.parse(frame.data); } catch { payload = { message: frame.data }; }
+  const { event, worker, timestamp, ...rest } = payload ?? {};
+  const name = frame.event || event || "message";
+  const stick = output.scrollTop + output.clientHeight >= output.scrollHeight - 4;
+  output.append(h("div", null,
+    h("span", { className: "t" }, formatTime(timestamp ?? Date.now())), " ",
+    worker ? [h("span", { className: "w" }, worker), " "] : null,
+    h("span", { className: /exception|warning/.test(name) ? "x" : "" }, name), " ",
+    JSON.stringify(rest)));
+  while (output.childElementCount > 2000) output.firstElementChild.remove();
+  if (stick) output.scrollTop = output.scrollHeight;
+}
+
+async function tail(ns, names, output, status) {
+  const controller = new AbortController();
+  state.tail = controller;
+  const query = names.map((n) => `worker=${enc(n)}`).join("&");
+  try {
+    const response = await apiFetch(`${nsPath(ns)}/logs/tail?${query}`, {
+      accept: "text/event-stream",
+      signal: controller.signal,
+    });
+    if (!response.ok) throw await errorFrom(response);
+    status.textContent = "Live";
+    const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
+    let buffer = "";
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buffer += value;
+      let end;
+      while ((end = buffer.indexOf("\n\n")) >= 0) {
+        const chunk = buffer.slice(0, end);
+        buffer = buffer.slice(end + 2);
+        const frame = { event: "", data: "" };
+        const data = [];
+        for (const line of chunk.split("\n")) {
+          if (line.startsWith("data:")) data.push(line.slice(5).trimStart());
+          else if (line.startsWith("event:")) frame.event = line.slice(6).trim();
+        }
+        if (data.length) {
+          frame.data = data.join("\n");
+          appendLogLine(output, frame);
+        }
+      }
+    }
+    status.textContent = "Session ended";
+  } catch (err) {
+    if (err?.name === "AbortError") return;
+    fill(status, errorLine(err));
+  } finally {
+    if (state.tail === controller) state.tail = null;
+  }
+}
+</script>
