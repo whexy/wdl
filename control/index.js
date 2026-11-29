@@ -31,6 +31,7 @@ import { handle as handleNsSecrets } from "control-handlers-ns-secrets";
 import { handle as handleHosts } from "control-handlers-hosts";
 import { handle as handleWorkerSecrets } from "control-handlers-worker-secrets";
 import { handle as handleVersions } from "control-handlers-versions";
+import { handle as handleDurableObjects } from "control-handlers-durable-objects";
 import { handle as handleDeploy } from "control-handlers-deploy";
 import { handle as handlePromote } from "control-handlers-promote";
 import { handle as handleWorkers } from "control-handlers-workers";
@@ -223,6 +224,10 @@ async function dispatchWorkerRoute(routeInfo, context) {
       principal: auth.principal,
       requestId,
     });
+  }
+
+  if (action === "durable-objects" && subPath.length === 0) {
+    return await handleDurableObjects({ method, url, ns, name, requestId });
   }
 
   // `ops` can reach actionless worker routes too; writes still require

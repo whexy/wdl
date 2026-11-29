@@ -238,6 +238,24 @@ testRedisCommandSurface(
 );
 
 testRedisCommandSurface(
+  "hGetAndGet",
+  "$2\r\nv2\r\n$-1\r\n",
+  (surface) => surface.hGetAndGet("routes:demo", "api", "worker:do-storage:demo:api"),
+  { field: "v2", value: null },
+  "*3\r\n$4\r\nHGET\r\n$11\r\nroutes:demo\r\n$3\r\napi\r\n" +
+      "*2\r\n$3\r\nGET\r\n$26\r\nworker:do-storage:demo:api\r\n"
+);
+
+testRedisCommandSurface(
+  "sCardAndSScan",
+  ":3\r\n*2\r\n$2\r\n17\r\n*2\r\n$6\r\nRoom:a\r\n$6\r\nRoom:b\r\n",
+  (surface) => surface.sCardAndSScan("do:objects:s", "0", 2),
+  { count: 3, cursor: "17", members: ["Room:a", "Room:b"] },
+  "*2\r\n$5\r\nSCARD\r\n$12\r\ndo:objects:s\r\n" +
+      "*5\r\n$5\r\nSSCAN\r\n$12\r\ndo:objects:s\r\n$1\r\n0\r\n$5\r\nCOUNT\r\n$1\r\n2\r\n"
+);
+
+testRedisCommandSurface(
   "sAdd",
   ":2\r\n",
   (surface) => surface.sAdd("members", ["one", "two"]),

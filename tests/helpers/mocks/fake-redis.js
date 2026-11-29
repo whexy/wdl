@@ -298,6 +298,16 @@ export function createFakeRedisClient(state, options = {}) {
       state.commands.push(["hMGet", key, [...fields]]);
       return fields.map((field) => hashField(state, key, field));
     },
+    /** @param {string} hashKey @param {string} field @param {string} stringKey */
+    async hGetAndGet(hashKey, field, stringKey) {
+      state.commands.push(["hGetAndGet", hashKey, field, stringKey]);
+      expireIfNeeded(state, hashKey, options);
+      expireIfNeeded(state, stringKey, options);
+      return {
+        field: hashField(state, hashKey, field),
+        value: state.strings.get(stringKey) ?? null,
+      };
+    },
     /** @param {string} key */
     async hGetAll(key) {
       expireIfNeeded(state, key, options);
@@ -507,6 +517,19 @@ export function createFakeRedisClient(state, options = {}) {
         expireIfNeeded(state, key, options);
         return state.sets.get(key)?.size || 0;
       });
+    },
+    /** @param {string} key @param {string} cursor @param {number} count */
+    async sCardAndSScan(key, cursor, count) {
+      state.commands.push(["sCardAndSScan", key, cursor, count]);
+      expireIfNeeded(state, key, options);
+      const members = [...(state.sets.get(key) || new Set())].toSorted();
+      const start = Number(cursor);
+      const page = members.slice(start, start + count);
+      return {
+        count: members.length,
+        cursor: start + count >= members.length ? "0" : String(start + count),
+        members: page,
+      };
     },
     /** @param {string[]} setKeys @param {string[]} hashKeys */
     async sCardManyAndHLenMany(setKeys, hashKeys) {
@@ -723,6 +746,16 @@ export function createFakeRedisSession(state, options = {}) {
       expireIfNeeded(state, key, options);
       state.commands.push(["hMGet", key, [...fields]]);
       return fields.map((field) => hashField(state, key, field));
+    },
+    /** @param {string} hashKey @param {string} field @param {string} stringKey */
+    async hGetAndGet(hashKey, field, stringKey) {
+      state.commands.push(["hGetAndGet", hashKey, field, stringKey]);
+      expireIfNeeded(state, hashKey, options);
+      expireIfNeeded(state, stringKey, options);
+      return {
+        field: hashField(state, hashKey, field),
+        value: state.strings.get(stringKey) ?? null,
+      };
     },
     /** @param {string} key */
     async hGetAll(key) {
@@ -1023,6 +1056,19 @@ export function createFakeRedisSession(state, options = {}) {
         expireIfNeeded(state, key, options);
         return state.sets.get(key)?.size || 0;
       });
+    },
+    /** @param {string} key @param {string} cursor @param {number} count */
+    async sCardAndSScan(key, cursor, count) {
+      state.commands.push(["sCardAndSScan", key, cursor, count]);
+      expireIfNeeded(state, key, options);
+      const members = [...(state.sets.get(key) || new Set())].toSorted();
+      const start = Number(cursor);
+      const page = members.slice(start, start + count);
+      return {
+        count: members.length,
+        cursor: start + count >= members.length ? "0" : String(start + count),
+        members: page,
+      };
     },
     /** @param {string[]} setKeys @param {string[]} hashKeys */
     async sCardManyAndHLenMany(setKeys, hashKeys) {
