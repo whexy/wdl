@@ -41,7 +41,7 @@ are outside this map unless they own runtime or deployable service behavior.
 | `runtime/assets.js` | ASSETS manifest cache, Cloudflare-default asset matching, and anonymous origin reads, shared by pre-Worker serving and `env.ASSETS.fetch()`. |
 | `runtime/lib.js` | Pure runtime helpers such as bundle-to-worker-code, byte normalization, and dispatch body normalization. |
 | `control/index.js` | Thin HTTP dispatcher on system-runtime `:8082`; delegates to handlers after auth. |
-| `control/handlers/` | Endpoint handlers for deploy, promote, versions, workers, delete, secrets, hosts, reload, auth tokens, D1, R2, AI providers/credentials, workflows, and log tail. |
+| `control/handlers/` | Endpoint handlers for deploy, promote, versions, workers, namespaces, delete, secrets, hosts, reload, auth tokens, D1, R2, AI providers/credentials, workflows, log tail, and the read-only Durable Object and queue views. |
 | `control/shared.js` | Control singletons, auth wrapper, Redis publish helpers, state-bound workflow transport wiring, and shared lifecycle/delete helpers. Direct `state.*` access belongs here or in the dispatcher. |
 | `control/errors.js`, `control/json-body.js`, `control/optimistic.js` | Pure Control error-response and bounded JSON request-body contracts plus the strict `WatchError`/Redis-session adapter over the shared optimistic retry loop, re-exported by `control/shared.js`. |
 | `control/workflows-client.js` | Internal Control-to-Workflows POST transport with explicit caller-owned timeout selection; callers own endpoint-specific response interpretation. |
@@ -57,6 +57,7 @@ are outside this map unless they own runtime or deployable service behavior.
 | `control/d1-*` | D1 control metadata, store, lifecycle, migration, and d1-runtime client modules. |
 | `control/r2.js` | Control-plane R2 bucket/object API client for the configured S3-compatible store. |
 | `control/s3.js` | S3-compatible ASSETS upload helper. |
+| `control/active-bundles.js` | Bounded namespace-wide read of active bundle metadata for operator views that aggregate bindings across workers. |
 | `control/cron-index.js` | Cron identity and diff helpers shared by promote logic. |
 | `auth/index.js`, `auth/lib.js`, `auth/runtime.js` | Static socket-less auth worker, pure auth helpers, bootstrap token upsert, role evaluation, and Redis-backed token store. |
 

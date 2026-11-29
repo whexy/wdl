@@ -38,7 +38,7 @@
 | `runtime/assets.js` | ASSETS manifest cache、Cloudflare 默认 asset 匹配和匿名 origin 读取，供 Worker 之前的 serving 与 `env.ASSETS.fetch()` 共用。 |
 | `runtime/lib.js` | 纯 runtime helpers，例如 bundle-to-worker-code、byte normalization 和 dispatch body normalization。 |
 | `control/index.js` | system-runtime `:8082` 上的薄 HTTP dispatcher；auth 后交给 handlers。 |
-| `control/handlers/` | deploy、promote、versions、workers、delete、secrets、hosts、reload、auth tokens、D1、R2、AI provider/credential、workflows 和 log tail endpoint handlers。 |
+| `control/handlers/` | deploy、promote、versions、workers、namespaces、delete、secrets、hosts、reload、auth tokens、D1、R2、AI provider/credential、workflows、log tail，以及只读的 Durable Object 和 queue 视图的 endpoint handlers。 |
 | `control/shared.js` | Control singletons、auth wrapper、Redis publish helpers、state-bound workflow transport wiring 和共享 lifecycle/delete helpers。Direct `state.*` access 只应在这里或 dispatcher。 |
 | `control/errors.js`、`control/json-body.js`、`control/optimistic.js` | 由 `control/shared.js` re-export 的纯 Control error-response、bounded JSON request-body contract，以及 shared optimistic retry loop 上的 strict `WatchError`/Redis-session adapter。 |
 | `control/workflows-client.js` | timeout 由 caller 显式选择的 Control-to-Workflows internal POST transport；endpoint-specific response interpretation 仍由 caller 持有。 |
@@ -54,6 +54,7 @@
 | `control/d1-*` | D1 control metadata、store、lifecycle、migration 和 d1-runtime client modules。 |
 | `control/r2.js` | 面向配置的 S3-compatible store 的 control-plane R2 bucket/object API client。 |
 | `control/s3.js` | S3-compatible ASSETS upload helper。 |
+| `control/active-bundles.js` | 为跨 worker 聚合 binding 的 operator 视图提供有界的 namespace 级 active bundle metadata 读取。 |
 | `control/cron-index.js` | Promote logic 使用的 cron identity 和 diff helpers。 |
 | `auth/index.js`、`auth/lib.js`、`auth/runtime.js` | 静态 socket-less auth worker、纯 auth helpers、bootstrap token upsert、role evaluation 和 Redis-backed token store。 |
 

@@ -91,6 +91,7 @@ const controlIndex = (await importRepositoryModule("control/index.js", importSpe
   "control-handlers-worker-secrets": handlerUrl,
   "control-handlers-versions": handlerUrl,
   "control-handlers-durable-objects": handlerUrl,
+  "control-handlers-queues": handlerUrl,
   "control-handlers-deploy": handlerUrl,
   "control-handlers-promote": handlerUrl,
   "control-handlers-workers": handlerUrl,
@@ -175,6 +176,23 @@ test("control dispatcher authorizes single-version GET as worker.versions.read",
   assert.equal(state.handlerCalls.length, 1);
   assert.equal(state.handlerCalls[0].method, "GET");
   assert.deepEqual(state.handlerCalls[0].subPath, ["v3"]);
+});
+
+test("control dispatcher authorizes GET /ns/<ns>/queues as queue.list", async () => {
+  const state = resetControlIndexState();
+
+  const response = await controlIndex.fetch(
+    new Request("https://ctl.example/ns/demo/queues"),
+    {},
+    /** @type {import("@cloudflare/workers-types").ExecutionContext} */ ({})
+  );
+
+  assert.equal(response.status, 200);
+  assert.deepEqual(state.authCalls, [{
+    routeInfo: { action: "queue.list", ns: "demo" },
+    requestId: "rid-control-index",
+  }]);
+  assert.deepEqual(state.handlerCalls, [{ method: "GET", ns: "demo", requestId: "rid-control-index" }]);
 });
 
 test("control dispatcher authorizes GET durable-objects as do.object.list", async () => {
