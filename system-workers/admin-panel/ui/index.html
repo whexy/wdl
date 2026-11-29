@@ -3,747 +3,558 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="color-scheme" content="light dark">
+<meta name="color-scheme" content="light">
 <title>WDL Admin</title>
 <style nonce="__CSP_NONCE__">
+/* Frost (www.whexy.com) translated to plain CSS. Values come from Frost's
+   tokens.css, or from the Tailwind scale its component classes are written
+   in (spacing, text sizes, blur radii). */
 :root {
-  color-scheme: light dark;
-  --bg: #fbfbfa;
-  --surface: #ffffff;
-  --text: #1b1c1d;
-  --muted: #6a6d70;
-  --line: #e3e3df;
-  --accent: #2453c7;
-  --danger: #b4232c;
-  --ok: #1f7a3f;
-  font: 14px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif;
-  background: var(--bg);
-  color: var(--text);
+  color-scheme: light;
+  --color-white: #fff;
+  --color-black: #000;
+  --color-neutral-200: oklch(92.2% 0 0);
+  --color-neutral-400: oklch(70.8% 0 0);
+  --color-neutral-500: oklch(55.6% 0 0);
+  --color-neutral-600: oklch(43.9% 0 0);
+  --color-neutral-700: oklch(37.1% 0 0);
+  --color-neutral-800: oklch(26.9% 0 0);
+  --color-neutral-900: oklch(20.5% 0 0);
+  --color-blue-100: oklch(93.2% 0.032 255.585);
+  --color-blue-200: oklch(88.2% 0.059 254.128);
+  --color-cyan-200: oklch(91.7% 0.08 205.041);
+  --color-purple-50: oklch(97.7% 0.014 308.299);
+  --color-purple-200: oklch(90.2% 0.063 306.703);
+  --color-pink-100: oklch(94.8% 0.028 342.258);
+  --color-pink-200: oklch(89.9% 0.061 343.231);
+
+  --color-canvas: #f5f5f7;
+  --color-wash: #f6f6f6;
+  --color-placeholder: var(--color-neutral-200);
+  --color-rule: var(--color-neutral-200);
+  --color-ink: #1d1d1f;
+  --color-ink-strong: var(--color-neutral-900);
+  --color-ink-glass: var(--color-neutral-800);
+  --color-ink-soft: var(--color-neutral-700);
+  --color-ink-subtle: var(--color-neutral-600);
+  --color-ink-muted: var(--color-neutral-500);
+  --color-ink-faint: var(--color-neutral-400);
+  --color-on-ink: #f5f5f7;
+  --color-accent: #eecfcf;
+
+  --radius-md: 0.375rem;
+  --radius-lg: 0.5rem;
+  --radius-xl: 0.75rem;
+  --radius-2xl: 1rem;
+  --radius-3xl: 1.5rem;
+  --shadow-sm: 0 1px 3px 0 rgb(0 0 0 / 0.1), 0 1px 2px -1px rgb(0 0 0 / 0.1);
+  /* shadow-sm tinted shadow-black/5 */
+  --shadow-sm-soft: 0 1px 3px 0 rgb(0 0 0 / 0.05), 0 1px 2px -1px rgb(0 0 0 / 0.05);
+
+  --font-sans: "Fira Sans", "Noto Sans SC", system-ui, -apple-system,
+    BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --font-article: "Fira Sans", "Noto Sans SC", var(--font-sans);
+  --font-title: Lato, "Noto Sans SC", var(--font-sans);
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Monaco,
+    Consolas, "Liberation Mono", "Courier New", monospace;
+
+  --text-xs: 0.75rem;
+  --leading-xs: 1rem;
+  --text-sm: 0.875rem;
+  --leading-sm: 1.25rem;
+  --text-base: 1rem;
+  --leading-base: 1.5rem;
+  --text-xl: 1.25rem;
+  --leading-xl: 1.75rem;
+  --text-2xl: 1.5rem;
+  --leading-2xl: 2rem;
+
+  --blur-sm: 8px;
+  --blur-md: 12px;
+  --blur-lg: 16px;
+  --blur-xl: 24px;
 }
-@media (prefers-color-scheme: dark) {
-  :root { --bg: #151617; --surface: #1d1f21; --text: #e6e6e3; --muted: #9a9d9f; --line: #2e3134; --accent: #8fb0ff; --danger: #ff8a8f; --ok: #7fd39b; }
-}
+
 * { box-sizing: border-box; }
 [hidden] { display: none !important; }
-body { margin: 0; }
-header {
-  display: flex; align-items: center; gap: 16px;
-  padding: 10px 16px; border-bottom: 1px solid var(--line); background: var(--surface);
+html { background: var(--color-canvas); }
+body {
+  margin: 0;
+  background: var(--color-canvas);
+  color: var(--color-ink);
+  font-family: var(--font-sans);
+  font-size: var(--text-sm);
+  line-height: var(--leading-sm);
 }
-header nav { display: flex; gap: 6px; align-items: center; min-width: 0; }
-header nav a, header nav span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-header .who { margin-left: auto; color: var(--muted); display: flex; gap: 12px; align-items: center; }
-main { padding: 16px; max-width: 1100px; margin: 0 auto; }
-a { color: var(--accent); text-decoration: none; }
-a:hover { text-decoration: underline; }
-h1 { font-size: 20px; margin: 0 0 12px; }
-.spread h1 { margin: 0; }
-h2 { font-size: 15px; margin: 20px 0 8px; }
+::selection { background: var(--color-accent); }
+:focus-visible { outline: 2px solid var(--color-accent); outline-offset: 2px; }
+h1, h2, p, dl, dd, pre { margin: 0; }
 button, input, select, textarea { font: inherit; color: inherit; }
-button {
-  border: 1px solid var(--line); background: var(--surface); border-radius: 6px;
-  padding: 4px 10px; cursor: pointer;
+.mono { font-family: var(--font-mono); }
+.muted { color: var(--color-ink-muted); }
+.faint { color: var(--color-ink-faint); }
+
+/* ---------- Frost surfaces ---------- */
+
+.glass-card {
+  position: relative;
+  overflow: hidden;
+  border-radius: var(--radius-3xl);
+  border: 1px solid rgb(0 0 0 / 0.05);
+  background: rgb(255 255 255 / 0.3);
+  box-shadow: var(--shadow-sm-soft);
+  backdrop-filter: blur(var(--blur-md)) saturate(1.5);
 }
-button:hover:not(:disabled) { border-color: var(--muted); }
-button:disabled { opacity: .5; cursor: default; }
-button.primary { background: var(--accent); border-color: var(--accent); color: var(--surface); }
-button.danger { color: var(--danger); }
-button.danger.primary { background: var(--danger); border-color: var(--danger); color: var(--surface); }
-button.link { border: 0; background: none; padding: 0; color: var(--accent); }
-input, select, textarea {
-  border: 1px solid var(--line); background: var(--surface); border-radius: 6px; padding: 4px 8px;
+.panel {
+  border-radius: var(--radius-3xl);
+  border: 1px solid rgb(255 255 255 / 0.2);
+  background: rgb(255 255 255 / 0.8);
+  backdrop-filter: blur(var(--blur-sm)) saturate(1.5);
 }
-textarea { width: 100%; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
-.mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
-.muted { color: var(--muted); }
-.error { color: var(--danger); }
-.ok { color: var(--ok); }
-.row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
-.spread { justify-content: space-between; margin-bottom: 12px; }
-.tabs { display: flex; gap: 2px; border-bottom: 1px solid var(--line); margin-bottom: 16px; overflow-x: auto; }
-.tabs a { padding: 6px 12px; color: var(--muted); border-bottom: 2px solid transparent; }
-.tabs a[aria-current="page"] { color: var(--text); border-bottom-color: var(--accent); }
-.tabs a:hover { text-decoration: none; color: var(--text); }
-.table-wrapper { overflow: auto; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); }
-table { border-collapse: separate; border-spacing: 0; width: 100%; }
-th, td { text-align: left; padding: 7px 12px; border-bottom: 1px solid var(--line); white-space: nowrap; }
-tbody tr:last-child > * { border-bottom: 0; }
-thead th { position: sticky; top: 0; background: var(--surface); color: var(--muted); font-weight: 500; }
-td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
-td.zero { color: var(--muted); }
-.fill { width: 100%; }
-form > .row { margin-top: 8px; }
-td .row { flex-wrap: nowrap; }
-.signin { max-width: 380px; margin: 12vh auto; }
-.signin form { display: grid; gap: 10px; }
-.signin input { padding: 8px 10px; }
-.empty { padding: 24px; text-align: center; color: var(--muted); }
-dialog { border: 1px solid var(--line); border-radius: 10px; background: var(--surface); color: var(--text); padding: 20px; max-width: min(560px, calc(100vw - 32px)); }
-dialog:modal { overscroll-behavior: contain; }
-dialog::backdrop { background: rgb(0 0 0 / .35); overflow: hidden; overscroll-behavior: contain; }
-dialog h1 { font-size: 16px; }
-dialog dl { display: grid; grid-template-columns: max-content 1fr; gap: 4px 16px; margin: 12px 0; }
-dialog dt { color: var(--muted); }
-dialog dd { margin: 0; overflow-wrap: anywhere; }
-dialog .actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 16px; }
-dialog input { width: 100%; }
-.log { height: 60vh; overflow: auto; background: var(--surface); border: 1px solid var(--line); border-radius: 8px; padding: 8px 12px; margin: 0; font-size: 12px; white-space: pre-wrap; overflow-wrap: anywhere; }
-.log .t { color: var(--muted); }
-.log .w { color: var(--accent); }
-.log .x { color: var(--danger); }
-.checks { display: flex; gap: 12px; flex-wrap: wrap; margin: 8px 0 12px; }
-.checks label { display: flex; gap: 4px; align-items: center; }
+.paper {
+  background: var(--color-white);
+  box-shadow: var(--shadow-sm-soft);
+}
+@media (max-width: 39.99rem) {
+  .panel { border-radius: 0; }
+}
+@media (min-width: 40rem) {
+  .paper { border-radius: var(--radius-3xl); }
+}
+.glass-tint {
+  position: absolute;
+  inset: 0;
+  z-index: -10;
+  background-image: linear-gradient(to bottom right,
+    color-mix(in oklab, var(--color-blue-100) 30%, transparent),
+    color-mix(in oklab, var(--color-purple-50) 20%, transparent),
+    color-mix(in oklab, var(--color-pink-100) 30%, transparent));
+}
+.glass-shine {
+  position: absolute;
+  inset: 0;
+  background-image: linear-gradient(to bottom right, rgb(255 255 255 / 0.2), transparent, transparent);
+  opacity: 0.6;
+  pointer-events: none;
+}
+.glow-blob {
+  position: absolute;
+  z-index: -10;
+  border-radius: 9999px;
+}
+.glow-blob.blob-a {
+  top: 1rem; left: 1rem; width: 6rem; height: 6rem;
+  background-image: linear-gradient(to right,
+    color-mix(in oklab, var(--color-blue-200) 20%, transparent),
+    color-mix(in oklab, var(--color-cyan-200) 20%, transparent));
+  filter: blur(var(--blur-xl));
+}
+.glow-blob.blob-b {
+  bottom: 1rem; right: 1.5rem; width: 5rem; height: 5rem;
+  background-image: linear-gradient(to right,
+    color-mix(in oklab, var(--color-purple-200) 15%, transparent),
+    color-mix(in oklab, var(--color-pink-200) 15%, transparent));
+  filter: blur(var(--blur-lg));
+}
+.glass-body { position: relative; z-index: 10; }
+
+/* ---------- Frost controls ---------- */
+
+.btn-glass, .btn-solid {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+  border-radius: var(--radius-xl);
+  padding: 0.5rem 1rem;
+  font-family: var(--font-title);
+  font-size: var(--text-sm);
+  line-height: var(--leading-sm);
+  font-weight: 500;
+  letter-spacing: 0.025em;
+  white-space: nowrap;
+  text-decoration: none;
+  cursor: pointer;
+}
+.btn-glass {
+  color: var(--color-ink-glass);
+  border: 1px solid rgb(255 255 255 / 0.3);
+  background: rgb(255 255 255 / 0.2);
+  backdrop-filter: blur(var(--blur-sm));
+  transition: all 200ms;
+}
+.btn-glass:hover:not(:disabled) {
+  transform: scale(1.02);
+  border-color: rgb(255 255 255 / 0.5);
+  background: rgb(255 255 255 / 0.4);
+}
+/* Over opaque paper the glass recipe has nothing to frost, so buttons there
+   rest on the secondbg wash and hover back up to white. */
+.paper .btn-glass {
+  background: color-mix(in srgb, var(--color-wash) 90%, transparent);
+  border-color: rgb(0 0 0 / 0.1);
+}
+.paper .btn-glass:hover:not(:disabled) { background: var(--color-white); }
+.btn-solid {
+  color: var(--color-on-ink);
+  background: var(--color-ink);
+  border: 1px solid rgb(255 255 255 / 0.3);
+}
+.btn-glass:disabled, .btn-solid:disabled { opacity: 0.5; cursor: default; }
+
+.segmented {
+  position: relative;
+  display: inline-flex;
+  border-radius: var(--radius-lg);
+  background: rgb(0 0 0 / 0.05);
+  padding: 0.25rem;
+}
+.segmented-item {
+  position: relative;
+  z-index: 10;
+  flex-shrink: 0;
+  border: 0;
+  background: none;
+  border-radius: var(--radius-md);
+  padding: 0.5rem 0.75rem;
+  font-family: var(--font-title);
+  font-size: var(--text-sm);
+  line-height: var(--leading-sm);
+  font-weight: 500;
+  cursor: pointer;
+  transition: color 150ms;
+}
+.segmented-active { color: var(--color-ink-strong); background: var(--color-white); box-shadow: var(--shadow-sm); }
+.segmented-idle { color: var(--color-ink-subtle); }
+.segmented-idle:hover { color: var(--color-ink-strong); }
+
+.nav-link {
+  font-family: var(--font-title);
+  font-size: var(--text-sm);
+  line-height: var(--leading-sm);
+  font-weight: 500;
+  color: var(--color-ink-soft);
+  text-decoration: none;
+  transition: color 150ms;
+}
+.nav-link:hover { color: var(--color-ink-strong); }
+.nav-link-active { color: var(--color-black); }
+
+/* Prose link recipe: the rose highlighter. */
+.link {
+  color: inherit;
+  text-decoration: none;
+  box-shadow: inset 0 -0.4rem 0 var(--color-accent);
+  transition: all 200ms;
+}
+.link:hover { background: var(--color-accent); }
+
+/* ---------- Form input (new) ---------- */
+
+.input {
+  min-width: 0;
+  border: 1px solid transparent;
+  border-radius: var(--radius-xl);
+  background: rgb(0 0 0 / 0.05);
+  padding: 0.5rem 0.75rem;
+  font-family: var(--font-sans);
+  font-size: var(--text-sm);
+  line-height: var(--leading-sm);
+  color: var(--color-ink);
+}
+.input::placeholder { color: var(--color-ink-faint); }
+.input:disabled, .input:read-only:not(select) { color: var(--color-ink-subtle); }
+textarea.input, .input.mono { font-family: var(--font-mono); }
+textarea.input { width: 100%; resize: vertical; }
+select.input { cursor: pointer; }
+.field { display: grid; gap: 0.375rem; }
+.field > span { font-family: var(--font-title); font-weight: 500; color: var(--color-ink-soft); }
+.check { display: inline-flex; gap: 0.5rem; align-items: center; cursor: pointer; }
+.check input { accent-color: var(--color-ink); margin: 0; }
+
+/* ---------- Dashboard shell with sidebar (new) ---------- */
+
+.shell {
+  display: grid;
+  grid-template-columns: 15rem minmax(0, 1fr);
+  gap: 2rem;
+  min-height: 100vh;
+  padding: 2.5rem 2rem;
+}
+.sidebar {
+  position: sticky;
+  top: 2.5rem;
+  align-self: start;
+  max-height: calc(100vh - 5rem);
+  display: flex;
+}
+.sidebar-body {
+  display: flex;
+  flex-direction: column;
+  gap: 1.5rem;
+  width: 100%;
+  overflow-y: auto;
+  padding: 1.5rem 0.75rem;
+}
+.wordmark {
+  padding: 0 0.75rem;
+  font-family: var(--font-title);
+  font-size: var(--text-2xl);
+  line-height: var(--leading-2xl);
+  font-weight: 700;
+  color: var(--color-black);
+  text-decoration: none;
+}
+.side-nav { display: grid; gap: 0.25rem; }
+.side-nav .nav-link {
+  display: block;
+  border-radius: var(--radius-xl);
+  padding: 0.5rem 0.75rem;
+  transition: color 150ms, background-color 200ms, box-shadow 200ms;
+}
+.side-nav .nav-link:hover { background: rgb(255 255 255 / 0.2); }
+.side-nav .nav-link-active,
+.side-nav .nav-link-active:hover { background: rgb(255 255 255 / 0.4); box-shadow: var(--shadow-sm); }
+.ns-switch { display: grid; gap: 0.5rem; }
+.ns-switch .input { width: 100%; background: rgb(255 255 255 / 0.4); border-color: rgb(0 0 0 / 0.05); }
+.main-col { min-width: 0; display: flex; flex-direction: column; gap: 2rem; }
+.topbar { display: flex; align-items: center; gap: 0.75rem; justify-content: flex-end; }
+.who {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--color-ink-muted);
+}
+.menu-toggle { display: none; margin-right: auto; }
+.scrim { display: none; }
+#view, #view > div:not([class]) { display: flex; flex-direction: column; gap: 2rem; min-width: 0; }
+#view > div:not([class]):empty { display: none; }
+
+@media (max-width: 63.99rem) {
+  .shell { grid-template-columns: minmax(0, 1fr); gap: 0; padding: 0 0 1rem; }
+  .header-bar {
+    position: sticky;
+    top: 0;
+    z-index: 50;
+    width: 100%;
+    background: rgb(255 255 255 / 0.8);
+    backdrop-filter: blur(var(--blur-sm)) saturate(1.5);
+  }
+  .topbar { padding: 0.5rem 1rem; }
+  .menu-toggle { display: inline-flex; }
+  .main-col { gap: 1rem; }
+  /* Drawer: the sidebar slides over the page on the panel surface, which
+     stays legible over whatever content is behind it. */
+  .sidebar {
+    position: fixed;
+    inset: 0 auto 0 0;
+    align-self: stretch;
+    z-index: 60;
+    width: 18rem;
+    max-height: none;
+    border-radius: 0;
+    border-width: 0 1px 0 0;
+    background: rgb(255 255 255 / 0.8);
+    backdrop-filter: blur(var(--blur-sm)) saturate(1.5);
+    transform: translateX(-100%);
+    visibility: hidden;
+    transition: transform 200ms, visibility 200ms;
+  }
+  .sidebar.open { transform: none; visibility: visible; }
+  .scrim.open { display: block; position: fixed; inset: 0; z-index: 55; background: rgb(0 0 0 / 0.1); }
+  #view, #view > div:not([class]) { gap: 1rem; }
+  #view { padding-top: 1rem; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .sidebar { transition: none; }
+}
+
+/* ---------- Page head, blocks, data table (new) ---------- */
+
+.page-head {
+  min-height: 2.5rem;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem 1rem;
+}
+.page-head h1 {
+  min-width: 0;
+  font-family: var(--font-title);
+  font-size: var(--text-xl);
+  line-height: var(--leading-xl);
+  font-weight: 700;
+  letter-spacing: -0.025em;
+  overflow-wrap: anywhere;
+}
+.page-head h1 .sep { color: var(--color-ink-faint); margin: 0 0.375rem; font-weight: 400; }
+.toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; }
+.block { overflow: hidden; }
+.block-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  padding: 1rem 1.5rem;
+}
+.block-head h2 {
+  font-family: var(--font-title);
+  font-size: var(--text-base);
+  line-height: var(--leading-base);
+  font-weight: 700;
+}
+.block-body { padding: 0 1.5rem 1.5rem; display: grid; grid-template-columns: minmax(0, 1fr); gap: 1rem; }
+.block > .block-body:first-child { padding-top: 1.5rem; }
+.empty {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.75rem 1rem;
+  padding: 1.5rem;
+  color: var(--color-ink-muted);
+}
+.status { padding: 0 1.5rem 1rem; }
+.block > .status:first-child { padding-top: 1rem; }
+.status:empty { display: none; }
+.error { color: var(--color-ink); overflow-wrap: anywhere; }
+.error .code { font-family: var(--font-mono); font-size: var(--text-xs); color: var(--color-ink-subtle); margin-right: 0.5rem; }
+
+.table-scroll { overflow-x: auto; }
+.data { width: 100%; border-collapse: collapse; }
+.data th, .data td {
+  padding: 0.75rem 1rem;
+  text-align: left;
+  vertical-align: middle;
+  white-space: nowrap;
+  border-top: 1px solid rgb(0 0 0 / 0.05);
+}
+.data th:first-child, .data td:first-child { padding-left: 1.5rem; }
+.data th:last-child, .data td:last-child { padding-right: 1.5rem; }
+.data thead th {
+  font-family: var(--font-title);
+  font-weight: 500;
+  color: var(--color-ink-muted);
+  border-top: 0;
+}
+.data tbody th { font-weight: 500; }
+.data tbody tr { transition: background-color 200ms; }
+.data tbody tr:hover { background: color-mix(in srgb, var(--color-wash) 90%, transparent); }
+.data .num { text-align: right; font-variant-numeric: tabular-nums; }
+.data .wrap { white-space: normal; overflow-wrap: anywhere; min-width: 12rem; }
+.data td.row-actions { width: 100%; padding-top: 0.5rem; padding-bottom: 0.5rem; }
+.row-actions > div { display: flex; justify-content: flex-end; gap: 0.5rem; }
+.data .null { color: var(--color-ink-faint); }
+.data.mono th, .data.mono td { font-family: var(--font-mono); font-size: var(--text-xs); line-height: var(--leading-xs); }
+.data .clip { max-width: 24rem; overflow: hidden; text-overflow: ellipsis; }
+.result { margin: 0 -1.5rem; }
+.more { padding: 1rem 1.5rem 1.5rem; }
+
+.inline-form { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; }
+.inline-form .grow { flex: 1 1 12rem; }
+.facts { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 0.5rem 1.5rem; }
+.facts dt { color: var(--color-ink-muted); }
+.facts dd { overflow-wrap: anywhere; }
+.json {
+  margin: 0;
+  overflow: auto;
+  max-height: 24rem;
+  border-radius: var(--radius-xl);
+  background: rgb(0 0 0 / 0.05);
+  padding: 0.75rem 1rem;
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  line-height: var(--leading-xs);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+/* ---------- SQL console and log tail ---------- */
+
+.console-bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0.5rem; }
+.log {
+  height: 60vh;
+  overflow: auto;
+  padding: 1rem 1.5rem;
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  line-height: var(--leading-xs);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  border-top: 1px solid rgb(0 0 0 / 0.05);
+}
+.log .t { color: var(--color-ink-muted); }
+.log .w { color: var(--color-ink-soft); font-weight: 700; }
+.log .x { color: var(--color-ink-strong); font-weight: 700; }
+.checks { display: flex; flex-wrap: wrap; gap: 0.5rem 1rem; }
+
+/* ---------- Dialog (new) ---------- */
+
+.dialog {
+  width: min(32rem, calc(100vw - 2rem));
+  max-height: calc(100vh - 2rem);
+  overflow: auto;
+  padding: 0;
+  border: 0;
+  /* Not a page-level surface, so it keeps its radius on phones too. */
+  border-radius: var(--radius-3xl);
+  color: var(--color-ink);
+}
+.dialog:modal { overscroll-behavior: contain; }
+.dialog::backdrop { background: rgb(0 0 0 / 0.1); backdrop-filter: blur(var(--blur-sm)); }
+.dialog form { display: grid; gap: 1rem; padding: 1.5rem; }
+.dialog h2 {
+  font-family: var(--font-title);
+  font-size: var(--text-base);
+  line-height: var(--leading-base);
+  font-weight: 700;
+  overflow-wrap: anywhere;
+}
+.dialog-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 0.5rem; }
+.dialog .input { width: 100%; }
+
+/* ---------- Sign in ---------- */
+
+.signin { display: grid; place-items: center; min-height: 100vh; padding: 1rem 0; }
+.signin-card { width: min(24rem, 100%); }
+.signin-card .glass-body { display: grid; gap: 1.5rem; padding: 1.5rem; }
+.signin-card form { display: grid; gap: 0.75rem; }
+.signin-card .btn-solid { justify-content: center; }
+@media (max-width: 39.99rem) {
+  .signin { place-items: stretch; align-content: center; }
+  .signin-card { width: 100%; border-radius: 0; }
+}
+
+@media (max-width: 39.99rem) {
+  .page-head { padding: 0 1rem; }
+}
 </style>
 </head>
 <body>
-<header>
-  <nav id="crumbs" aria-label="Breadcrumb"><a href="#/">WDL</a></nav>
-  <div class="who" id="who" hidden>
-    <span id="who-text"></span>
-    <button type="button" class="link" id="sign-out">Sign out</button>
+<main class="signin" id="signin" hidden></main>
+
+<div class="shell" id="shell" hidden>
+  <aside class="sidebar glass-card" id="sidebar" aria-label="Navigation">
+    <div class="glass-tint"></div>
+    <div class="glow-blob blob-a"></div>
+    <div class="glow-blob blob-b"></div>
+    <div class="glass-shine"></div>
+    <div class="sidebar-body glass-body" id="sidebar-body"></div>
+  </aside>
+  <div class="scrim" id="scrim"></div>
+  <div class="main-col">
+    <header class="topbar header-bar">
+      <button type="button" class="btn-glass menu-toggle" id="menu" aria-controls="sidebar" aria-expanded="false">Menu</button>
+      <span class="who" id="who"></span>
+      <button type="button" class="btn-glass" id="reload" hidden>Reload</button>
+      <button type="button" class="btn-glass" id="sign-out">Sign out</button>
+    </header>
+    <main id="view"></main>
   </div>
-</header>
-<main id="view"></main>
+</div>
 
-<dialog id="confirm" aria-labelledby="confirm-title">
-  <h1 id="confirm-title"></h1>
-  <div id="confirm-body"></div>
-  <form method="dialog" class="actions">
-    <button value="cancel" id="confirm-cancel" autofocus>Cancel</button>
-    <button value="confirm" id="confirm-action" class="primary"></button>
-  </form>
-</dialog>
-
-<script nonce="__CSP_NONCE__">
-"use strict";
-
-const TOKEN_KEY = "wdl-admin-token";
-const view = document.getElementById("view");
-const crumbs = document.getElementById("crumbs");
-const state = { token: readToken(), whoami: null, tail: null };
-
-function readToken() {
-  try { return sessionStorage.getItem(TOKEN_KEY); } catch { return null; }
-}
-function writeToken(token) {
-  try {
-    if (token) sessionStorage.setItem(TOKEN_KEY, token);
-    else sessionStorage.removeItem(TOKEN_KEY);
-  } catch { /* the token still lives in memory for this tab */ }
-}
-
-// Every node is built through textContent / properties, never innerHTML, so
-// names and payloads from Control cannot inject markup.
-function h(tag, attrs, ...children) {
-  const el = document.createElement(tag);
-  for (const [key, value] of Object.entries(attrs || {})) {
-    if (value === undefined || value === null) continue;
-    if (key.startsWith("on")) el.addEventListener(key.slice(2), value);
-    else if (key in el) el[key] = value;
-    else if (value !== false) el.setAttribute(key, value === true ? "" : String(value));
-  }
-  for (const child of children.flat()) {
-    if (child === null || child === undefined || child === false) continue;
-    el.append(child instanceof Node ? child : String(child));
-  }
-  return el;
-}
-
-class ApiError extends Error {
-  constructor(status, code, message) {
-    super(message);
-    this.status = status;
-    this.code = code;
-  }
-}
-
-async function api(path, { method = "GET", body, signal } = {}) {
-  const headers = { "x-admin-token": state.token, accept: "application/json" };
-  if (body !== undefined) headers["content-type"] = "application/json";
-  // Relative, so the panel also works under an edge path prefix.
-  const response = await fetch(`api${path}`, {
-    method,
-    headers,
-    body: body === undefined ? undefined : JSON.stringify(body),
-    signal,
-  });
-  const data = await response.json().catch(() => null);
-  if (!response.ok) {
-    const error = new ApiError(
-      response.status,
-      data?.error ?? `http_${response.status}`,
-      data?.message ?? response.statusText
-    );
-    if (response.status === 401) signOut(error.message);
-    throw error;
-  }
-  return data;
-}
-
-const enc = encodeURIComponent;
-
-function errorLine(err) {
-  if (err?.name === "AbortError") return null;
-  const code = err instanceof ApiError ? `${err.code}: ` : "";
-  return h("p", { className: "error", role: "alert" }, code, err?.message ?? String(err));
-}
-
-function setCrumbs(...parts) {
-  crumbs.replaceChildren(h("a", { href: "#/" }, "WDL"));
-  for (const part of parts) crumbs.append(h("span", { className: "muted" }, "/"), part);
-}
-
-function table(label, columns, rows, emptyText) {
-  if (rows.length === 0) return h("div", { className: "table-wrapper" }, h("div", { className: "empty" }, emptyText));
-  return h("div", { className: "table-wrapper", tabIndex: 0, role: "region", "aria-label": label },
-    h("table", null,
-      h("thead", null, h("tr", null, columns.map((c) => c.label
-        ? h("th", { scope: "col", className: c.num ? "num" : "" }, c.label)
-        : h("td", { className: "fill" })))),
-      h("tbody", null, rows)));
-}
-
-function count(value) {
-  return h("td", { className: value === 0 ? "num zero" : "num" }, value);
-}
-
-function formatTime(value) {
-  const date = new Date(typeof value === "number" ? value : String(value));
-  return Number.isNaN(date.getTime()) ? String(value ?? "") : date.toLocaleString();
-}
-
-// --- confirm dialog --------------------------------------------------------
-
-const dialog = document.getElementById("confirm");
-
-function confirmAction({ title, body, action, danger = false, typeToConfirm, alertOnly = false }) {
-  document.getElementById("confirm-title").textContent = title;
-  document.getElementById("confirm-cancel").hidden = alertOnly;
-  const actionButton = document.getElementById("confirm-action");
-  actionButton.textContent = action;
-  actionButton.className = danger ? "danger primary" : "primary";
-  const content = [body];
-  if (typeToConfirm) {
-    const input = h("input", {
-      "aria-label": `Type ${typeToConfirm} to confirm`,
-      autocomplete: "off",
-      spellcheck: false,
-      oninput: () => { actionButton.disabled = input.value !== typeToConfirm; },
-    });
-    actionButton.disabled = true;
-    content.push(h("p", { className: "muted" }, "Type ", h("span", { className: "mono" }, typeToConfirm), " to confirm."), input);
-  } else {
-    actionButton.disabled = false;
-  }
-  document.getElementById("confirm-body").replaceChildren(...content);
-  dialog.returnValue = "";
-  dialog.showModal();
-  return new Promise((resolve) => {
-    dialog.addEventListener("close", () => {
-      const confirmed = dialog.returnValue === "confirm";
-      dialog.returnValue = "";
-      resolve(confirmed);
-    }, { once: true });
-  });
-}
-
-function facts(entries) {
-  return h("dl", null, entries.flatMap(([term, value]) => [h("dt", null, term), h("dd", null, value)]));
-}
-
-// --- auth ------------------------------------------------------------------
-
-function signOut(reason) {
-  stopTail();
-  state.token = null;
-  state.whoami = null;
-  writeToken(null);
-  renderSignIn(reason);
-}
-
-document.getElementById("sign-out").addEventListener("click", () => signOut());
-
-function renderWho() {
-  const who = document.getElementById("who");
-  if (!state.whoami) { who.hidden = true; return; }
-  const p = state.whoami.principal;
-  document.getElementById("who-text").textContent =
-    [p?.kind, p?.ns, state.whoami.platformVersion].filter(Boolean).join(" · ");
-  who.hidden = false;
-}
-
-function renderSignIn(reason) {
-  renderWho();
-  setCrumbs();
-  const input = h("input", {
-    type: "password", name: "token", autocomplete: "off", required: true,
-    "aria-label": "Admin token", placeholder: "Admin token",
-  });
-  const status = h("div");
-  if (reason) status.replaceChildren(h("p", { className: "error", role: "alert" }, reason));
-  const form = h("form", {
-    onsubmit: async (event) => {
-      event.preventDefault();
-      state.token = input.value.trim();
-      try {
-        state.whoami = await api("/whoami");
-        writeToken(state.token);
-        route();
-      } catch (err) {
-        if (state.token) status.replaceChildren(errorLine(err));
-      }
-    },
-  }, input, h("button", { className: "primary" }, "Sign in"), status);
-  view.replaceChildren(h("div", { className: "signin" }, h("h1", null, "Sign in"), form));
-  input.focus();
-}
-
-// --- namespaces list -------------------------------------------------------
-
-const NS_COLUMNS = [
-  { key: "name", label: "Namespace" },
-  { key: "workers", label: "Workers", num: true },
-  { key: "activeWorkers", label: "Active", num: true },
-  { key: "namespaceSecrets", label: "Secrets", num: true },
-  { key: "hosts", label: "Hosts", num: true },
-  { key: "d1Databases", label: "D1", num: true },
-  { key: "aiProviders", label: "AI", num: true },
-];
-
-async function renderNamespaces() {
-  setCrumbs();
-  const filter = h("input", { type: "search", placeholder: "Filter", "aria-label": "Filter namespaces" });
-  const body = h("div", null, h("p", { className: "muted" }, "Loading…"));
-  const refresh = h("button", { type: "button", onclick: () => load() }, "Refresh");
-  view.replaceChildren(
-    h("div", { className: "row spread" }, h("h1", null, "Namespaces"), h("div", { className: "row" }, filter, refresh)),
-    body);
-
-  let namespaces = [];
-  const draw = () => {
-    const needle = filter.value.trim().toLowerCase();
-    const rows = namespaces
-      .filter((ns) => ns.name.includes(needle))
-      .map((ns) => h("tr", null,
-        h("th", { scope: "row" }, h("a", { href: `#/ns/${enc(ns.name)}/workers` }, ns.name)),
-        NS_COLUMNS.slice(1).map((c) => count(ns[c.key]))));
-    body.replaceChildren(table("Namespaces", NS_COLUMNS, rows, needle ? "No matching namespaces" : "No namespaces"));
-  };
-  filter.addEventListener("input", draw);
-
-  async function load() {
-    refresh.disabled = true;
-    try {
-      ({ namespaces } = await api("/namespaces"));
-      draw();
-    } catch (err) {
-      body.replaceChildren(errorLine(err) ?? "");
-    } finally {
-      refresh.disabled = false;
-    }
-  }
-  await load();
-  filter.focus();
-}
-
-// --- namespace detail ------------------------------------------------------
-
-const TABS = [
-  ["workers", "Workers"],
-  ["secrets", "Secrets"],
-  ["hosts", "Hosts"],
-  ["d1", "D1"],
-  ["logs", "Logs"],
-];
-
-function renderNamespace(ns, tab) {
-  setCrumbs(h("span", { className: "mono" }, ns));
-  const panel = h("div");
-  view.replaceChildren(
-    h("h1", { className: "mono" }, ns),
-    h("nav", { className: "tabs", "aria-label": "Namespace sections" },
-      TABS.map(([id, label]) => h("a", {
-        href: `#/ns/${enc(ns)}/${id}`,
-        "aria-current": id === tab ? "page" : undefined,
-      }, label))),
-    panel);
-  const render = { workers: renderWorkers, secrets: renderSecrets, hosts: renderHosts, d1: renderD1, logs: renderLogs }[tab];
-  if (render) render(ns, panel);
-  else panel.replaceChildren(h("p", { className: "error" }, "Unknown section"));
-}
-
-async function renderWorkers(ns, panel) {
-  panel.replaceChildren(h("p", { className: "muted" }, "Loading…"));
-  const status = h("div");
-  let workers;
-  try {
-    ({ workers } = await api(`/ns/${enc(ns)}/workers`));
-  } catch (err) {
-    panel.replaceChildren(errorLine(err) ?? "");
-    return;
-  }
-  const reload = () => renderWorkers(ns, panel);
-
-  const rows = workers.map((worker) => {
-    const select = h("select", { "aria-label": `Version of ${worker.name}` },
-      worker.versions.toReversed().map((v) => h("option", { value: v, selected: v === worker.activeVersion }, v)));
-    const promote = h("button", {
-      type: "button",
-      disabled: worker.versions.length === 0 || select.value === worker.activeVersion,
-      onclick: async () => {
-        const version = select.value;
-        const ok = await confirmAction({
-          title: `Promote ${worker.name} to ${version}?`,
-          body: facts([
-            ["Namespace", ns],
-            ["Current", worker.activeVersion ?? "not active"],
-            ["New", version],
-          ]),
-          action: "Promote",
-        });
-        if (!ok) return;
-        try {
-          await api(`/ns/${enc(ns)}/worker/${enc(worker.name)}/promote`, { method: "POST", body: { version } });
-          await reload();
-        } catch (err) {
-          status.replaceChildren(errorLine(err) ?? "");
-        }
-      },
-    }, "Promote");
-    select.addEventListener("change", () => { promote.disabled = select.value === worker.activeVersion; });
-
-    const remove = h("button", {
-      type: "button", className: "danger",
-      onclick: () => deleteWorker(ns, worker.name, status, reload),
-    }, "Delete");
-
-    return h("tr", null,
-      h("th", { scope: "row", className: "mono" }, worker.name),
-      h("td", { className: worker.activeVersion ? "mono" : "muted" }, worker.activeVersion ?? "inactive"),
-      h("td", { className: "num" }, worker.versionCount),
-      h("td", { className: worker.hasSecrets ? "" : "muted" }, worker.hasSecrets ? "yes" : "no"),
-      h("td", { className: "fill" }, h("div", { className: "row" }, worker.versions.length ? [select, promote] : null, remove)));
-  });
-
-  panel.replaceChildren(status, table("Workers", [
-    { label: "Worker" }, { label: "Active" }, { label: "Versions", num: true }, { label: "Secrets" }, { label: "" },
-  ], rows, "No workers"));
-}
-
-async function deleteWorker(ns, name, status, reload) {
-  const path = `/ns/${enc(ns)}/worker/${enc(name)}/delete`;
-  let plan;
-  try {
-    plan = await api(`${path}?dry_run=1`, { method: "POST" });
-  } catch (err) {
-    status.replaceChildren(errorLine(err) ?? "");
-    return;
-  }
-  const blocked = plan.blockers?.length || plan.workflowBlocker;
-  const impact = facts([
-    ["Active version", plan.activeDeleted ?? "none"],
-    ["Versions", plan.versionsDeleted.length ? plan.versionsDeleted.join(", ") : "none"],
-    ["Hosts", plan.affectedHosts.length ? plan.affectedHosts.join(", ") : "none"],
-    ["Queue consumers", plan.queueConsumersRemoved],
-    ["Worker secrets", plan.hasWorkerSecrets ? "deleted" : "none"],
-    ["Durable Object storage", plan.durableObjects?.storageRetention?.retained
-      ? `retained (${plan.durableObjects.storageRetention.objects} objects)` : "none"],
-  ]);
-  if (blocked) {
-    const reasons = [
-      ...(plan.blockers ?? []).map((b) => b.message ?? JSON.stringify(b)),
-      ...(plan.workflowBlocker ? [plan.workflowBlocker.message] : []),
-    ];
-    await confirmAction({
-      title: `${name} cannot be deleted`,
-      body: [impact, h("ul", { className: "error" }, reasons.map((r) => h("li", null, r)))],
-      action: "Close",
-      alertOnly: true,
-    });
-    return;
-  }
-  if (plan.noop) {
-    status.replaceChildren(h("p", { className: "muted" }, `${name} has nothing left to delete.`));
-    return;
-  }
-  const ok = await confirmAction({
-    title: `Delete ${name}?`,
-    body: impact,
-    action: "Delete",
-    danger: true,
-    typeToConfirm: name,
-  });
-  if (!ok) return;
-  try {
-    await api(path, { method: "POST" });
-    await reload();
-  } catch (err) {
-    status.replaceChildren(errorLine(err) ?? "");
-  }
-}
-
-async function renderSecrets(ns, panel) {
-  panel.replaceChildren(h("p", { className: "muted" }, "Loading…"));
-  const status = h("div");
-  const reload = () => renderSecrets(ns, panel);
-  let keys;
-  try {
-    ({ keys } = await api(`/ns/${enc(ns)}/secrets`));
-  } catch (err) {
-    panel.replaceChildren(errorLine(err) ?? "");
-    return;
-  }
-
-  const rows = keys.map((key) => h("tr", null,
-    h("th", { scope: "row", className: "mono" }, key),
-    h("td", { className: "fill" }, h("button", {
-      type: "button", className: "danger",
-      onclick: async () => {
-        const ok = await confirmAction({
-          title: `Delete namespace secret ${key}?`,
-          body: h("p", null, "Workers in ", h("span", { className: "mono" }, ns), " lose it on their next cold load."),
-          action: "Delete",
-          danger: true,
-        });
-        if (!ok) return;
-        try {
-          await api(`/ns/${enc(ns)}/secrets/${enc(key)}`, { method: "DELETE" });
-          await reload();
-        } catch (err) {
-          status.replaceChildren(errorLine(err) ?? "");
-        }
-      },
-    }, "Delete"))));
-
-  const keyInput = h("input", { required: true, placeholder: "KEY", "aria-label": "Secret name", className: "mono", autocomplete: "off", spellcheck: false });
-  const valueInput = h("input", { type: "password", placeholder: "Value", "aria-label": "Secret value", autocomplete: "new-password" });
-  const form = h("form", {
-    className: "row",
-    onsubmit: async (event) => {
-      event.preventDefault();
-      try {
-        await api(`/ns/${enc(ns)}/secrets/${enc(keyInput.value.trim())}`, { method: "PUT", body: { value: valueInput.value } });
-        await reload();
-      } catch (err) {
-        status.replaceChildren(errorLine(err) ?? "");
-      }
-    },
-  }, keyInput, valueInput, h("button", { className: "primary" }, "Set"),
-  h("span", { className: "muted" }, "Takes effect on each worker's next cold load."));
-
-  panel.replaceChildren(
-    status,
-    table("Namespace secrets", [{ label: "Namespace secret" }, { label: "" }], rows, "No namespace secrets"),
-    h("h2", null, "Set a namespace secret"),
-    form);
-}
-
-async function renderHosts(ns, panel) {
-  panel.replaceChildren(h("p", { className: "muted" }, "Loading…"));
-  let hosts;
-  try {
-    ({ hosts } = await api(`/ns/${enc(ns)}/hosts`));
-  } catch (err) {
-    panel.replaceChildren(errorLine(err) ?? "");
-    return;
-  }
-  const status = h("div");
-  const area = h("textarea", { rows: Math.max(4, hosts.length + 1), spellcheck: false, "aria-label": "Declared hosts, one per line" });
-  area.value = hosts.join("\n");
-  const save = h("button", { type: "submit", className: "primary" }, "Save");
-  const form = h("form", {
-    onsubmit: async (event) => {
-      event.preventDefault();
-      const next = area.value.split(/\s+/).filter(Boolean);
-      const removed = hosts.filter((host) => !next.includes(host));
-      const added = next.filter((host) => !hosts.includes(host));
-      if (removed.length === 0 && added.length === 0) return;
-      const ok = await confirmAction({
-        title: `Update hosts for ${ns}?`,
-        body: facts([
-          ["Add", added.length ? added.join(", ") : "none"],
-          ["Remove", removed.length ? removed.join(", ") : "none"],
-        ]),
-        action: "Save",
-        danger: removed.length > 0,
-      });
-      if (!ok) return;
-      save.disabled = true;
-      try {
-        ({ hosts } = await api(`/ns/${enc(ns)}/hosts`, { method: "POST", body: { hosts: next } }));
-        area.value = hosts.join("\n");
-        status.replaceChildren(h("p", { className: "ok", role: "status" }, "Saved."));
-      } catch (err) {
-        status.replaceChildren(errorLine(err) ?? "");
-      } finally {
-        save.disabled = false;
-      }
-    },
-  }, area, h("div", { className: "row" }, save, h("span", { className: "muted" }, "One host per line.")));
-  panel.replaceChildren(status, form);
-}
-
-async function renderD1(ns, panel) {
-  panel.replaceChildren(h("p", { className: "muted" }, "Loading…"));
-  let databases;
-  try {
-    ({ databases } = await api(`/ns/${enc(ns)}/d1/databases`));
-  } catch (err) {
-    panel.replaceChildren(errorLine(err) ?? "");
-    return;
-  }
-  const rows = databases.map((db) => h("tr", null,
-    h("th", { scope: "row", className: "mono" }, db.databaseName),
-    h("td", { className: "mono muted" }, db.databaseId),
-    h("td", null, formatTime(db.createdAt))));
-  panel.replaceChildren(table("D1 databases", [{ label: "Database" }, { label: "ID" }, { label: "Created" }], rows, "No D1 databases"));
-}
-
-// --- live tail -------------------------------------------------------------
-
-function stopTail() {
-  state.tail?.abort();
-  state.tail = null;
-}
-
-async function renderLogs(ns, panel) {
-  panel.replaceChildren(h("p", { className: "muted" }, "Loading…"));
-  let workers;
-  try {
-    ({ workers } = await api(`/ns/${enc(ns)}/workers`));
-  } catch (err) {
-    panel.replaceChildren(errorLine(err) ?? "");
-    return;
-  }
-  const active = workers.filter((w) => w.activeVersion);
-  if (active.length === 0) {
-    panel.replaceChildren(h("div", { className: "empty" }, "No active workers"));
-    return;
-  }
-  const boxes = active.map((w) => h("input", { type: "checkbox", value: w.name, checked: active.length === 1 }));
-  const output = h("pre", { className: "log", "aria-live": "off" });
-  const status = h("span", { className: "muted" });
-  const toggle = h("button", { type: "button", className: "primary" }, "Start");
-
-  toggle.addEventListener("click", () => {
-    if (state.tail) {
-      stopTail();
-      toggle.textContent = "Start";
-      status.textContent = "Stopped";
-      return;
-    }
-    const names = boxes.filter((b) => b.checked).map((b) => b.value);
-    if (names.length === 0) {
-      status.textContent = "Select at least one worker";
-      return;
-    }
-    toggle.textContent = "Stop";
-    status.textContent = "Connecting…";
-    tail(ns, names, output, status).finally(() => {
-      toggle.textContent = "Start";
-    });
-  });
-
-  panel.replaceChildren(
-    h("div", { className: "checks" }, boxes.map((box) => h("label", { className: "mono" }, box, box.value))),
-    h("div", { className: "row spread" },
-      h("div", { className: "row" }, toggle, status),
-      h("button", { type: "button", onclick: () => output.replaceChildren() }, "Clear")),
-    output);
-}
-
-function appendLogLine(output, frame) {
-  let payload;
-  try { payload = JSON.parse(frame.data); } catch { payload = { message: frame.data }; }
-  const { event, worker, timestamp, ...rest } = payload ?? {};
-  const name = frame.event || event || "message";
-  const stick = output.scrollTop + output.clientHeight >= output.scrollHeight - 4;
-  output.append(h("div", null,
-    h("span", { className: "t" }, formatTime(timestamp ?? Date.now())), " ",
-    worker ? h("span", { className: "w" }, worker) : null, worker ? " " : null,
-    h("span", { className: /exception|warning/.test(name) ? "x" : "" }, name), " ",
-    JSON.stringify(rest)));
-  while (output.childElementCount > 2000) output.firstElementChild.remove();
-  if (stick) output.scrollTop = output.scrollHeight;
-}
-
-async function tail(ns, names, output, status) {
-  const controller = new AbortController();
-  state.tail = controller;
-  const query = names.map((n) => `worker=${enc(n)}`).join("&");
-  try {
-    const response = await fetch(`api/ns/${enc(ns)}/logs/tail?${query}`, {
-      headers: { "x-admin-token": state.token, accept: "text/event-stream" },
-      signal: controller.signal,
-    });
-    if (!response.ok) {
-      const data = await response.json().catch(() => null);
-      throw new ApiError(response.status, data?.error ?? `http_${response.status}`, data?.message ?? response.statusText);
-    }
-    status.textContent = "Live";
-    const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
-    let buffer = "";
-    for (;;) {
-      const { value, done } = await reader.read();
-      if (done) break;
-      buffer += value;
-      let end;
-      while ((end = buffer.indexOf("\n\n")) >= 0) {
-        const block = buffer.slice(0, end);
-        buffer = buffer.slice(end + 2);
-        const frame = { event: "", data: "" };
-        const data = [];
-        for (const line of block.split("\n")) {
-          if (line.startsWith("data:")) data.push(line.slice(5).trimStart());
-          else if (line.startsWith("event:")) frame.event = line.slice(6).trim();
-        }
-        if (data.length) {
-          frame.data = data.join("\n");
-          appendLogLine(output, frame);
-        }
-      }
-    }
-    status.textContent = "Session ended";
-  } catch (err) {
-    if (err?.name === "AbortError") return;
-    status.textContent = "";
-    status.replaceChildren(errorLine(err) ?? "");
-  } finally {
-    if (state.tail === controller) state.tail = null;
-  }
-}
-
-// --- routing ---------------------------------------------------------------
-
-async function route() {
-  stopTail();
-  if (dialog.open) dialog.close();
-  if (!state.token) {
-    renderSignIn();
-    return;
-  }
-  if (!state.whoami) {
-    try {
-      state.whoami = await api("/whoami");
-    } catch (err) {
-      if (err instanceof ApiError && err.status === 401) return;
-      view.replaceChildren(errorLine(err) ?? "");
-      return;
-    }
-  }
-  renderWho();
-  const parts = location.hash.replace(/^#\/?/, "").split("/").map((part) => {
-    try { return decodeURIComponent(part); } catch { return part; }
-  });
-  if (parts[0] === "ns" && parts[1]) {
-    renderNamespace(parts[1], parts[2] || "workers");
-  } else {
-    renderNamespaces();
-  }
-}
-
-addEventListener("hashchange", route);
-route();
-</script>
+<dialog class="dialog paper" id="dialog" aria-labelledby="dialog-title"></dialog>
+<!--panel:scripts-->
 </body>
 </html>

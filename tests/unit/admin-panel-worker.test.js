@@ -2,12 +2,18 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import vm from "node:vm";
 
-import { handlePanelRequest } from "../../system-workers/admin-panel/src/panel.js";
+import { assemblePage, handlePanelRequest } from "../../system-workers/admin-panel/src/panel.js";
 import { makeRecordingFetch, withMockedFetch } from "../helpers/mock-fetch.js";
 import { readRepositoryFile } from "../helpers/load-shared-module.js";
 import { readJsonResponse } from "../helpers/response-json.js";
 
-const PAGE = readRepositoryFile("system-workers/admin-panel/ui/index.html");
+const UI = "system-workers/admin-panel/ui";
+const SCRIPT_FILES = ["core.html", "workers.html", "data.html", "platform.html"];
+const PAGE = assemblePage(
+  readRepositoryFile(`${UI}/index.html`),
+  SCRIPT_FILES.map((file) => readRepositoryFile(`${UI}/${file}`))
+);
+const SCRIPTS = [...PAGE.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script>/g)];
 const ENV = { CONTROL_URL: "https://ctl.example.com/_control/" };
 
 /** @param {string} path @param {RequestInit} [init] */
@@ -39,15 +45,31 @@ test("admin panel page carries a fresh nonce shared by its CSP and inline tags",
 
   const html = await first.text();
   assert.equal(html.includes("__CSP_NONCE__"), false);
-  assert.equal(html.match(new RegExp(`nonce="${RegExp.escape(nonce)}"`, "g"))?.length, 2);
+  // One style block plus every script chunk.
+  assert.equal(html.match(new RegExp(`nonce="${RegExp.escape(nonce)}"`, "g"))?.length, 1 + SCRIPT_FILES.length);
 });
 
-test("admin panel inline script is the only script and parses", () => {
-  const scripts = [...PAGE.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script>/g)];
-  assert.equal(scripts.length, 1);
-  assert.match(scripts[0][1], /nonce="__CSP_NONCE__"/);
-  assert.doesNotThrow(() => new vm.Script(scripts[0][2], { filename: "admin-panel.js" }));
-  assert.equal(/\.innerHTML\s*=|insertAdjacentHTML|document\.write/.test(scripts[0][2]), false);
+test("admin panel joins one nonce-tagged inline script per chunk, and each parses", () => {
+  assert.equal(SCRIPTS.length, SCRIPT_FILES.length);
+  SCRIPTS.forEach(([, attrs, source], index) => {
+    const filename = `admin-panel/${SCRIPT_FILES[index]}`;
+    assert.match(attrs, /^\s*nonce="__CSP_NONCE__"\s*$/, filename);
+    assert.doesNotThrow(() => new vm.Script(source, { filename }));
+    assert.equal(/innerHTML|outerHTML|insertAdjacentHTML|document\.write|\beval\(|new Function/.test(source), false, filename);
+  });
+  assert.equal(PAGE.includes("<!--panel:scripts-->"), false);
+});
+
+test("admin panel test page uses the script chunks the worker imports, in order", () => {
+  const imported = [...readRepositoryFile("system-workers/admin-panel/src/index.js")
+    .matchAll(/from "\.\.\/ui\/([\w-]+\.html)"/g)].map((match) => match[1]);
+  assert.deepEqual(imported, ["index.html", ...SCRIPT_FILES]);
+});
+
+test("admin panel page assembly requires exactly one scripts placeholder", () => {
+  assert.throws(() => assemblePage("<body></body>", []), /exactly once/);
+  assert.throws(() => assemblePage("<!--panel:scripts--><!--panel:scripts-->", []), /exactly once/);
+  assert.equal(assemblePage("a<!--panel:scripts-->b", ["$&", "$'"]), "a$&\n$'b");
 });
 
 test("admin panel relays the Control API with only the headers Control reads", async () => {
@@ -86,6 +108,46 @@ test("admin panel relays the Control API with only the headers Control reads", a
   assert.equal(calls[0].init.redirect, "manual");
   const headers = /** @type {Headers} */ (calls[0].init.headers);
   assert.deepEqual([...headers.keys()].toSorted(), ["content-type", "x-admin-token"]);
+});
+
+test("admin panel relay returns R2 object metadata headers only for HEAD", async () => {
+  const metadata = {
+    "content-type": "image/png",
+    "content-length": "42",
+    etag: '"abc"',
+    "last-modified": "Sun, 01 Nov 2026 00:00:00 GMT",
+    "cache-control": "max-age=60",
+    "content-disposition": "inline",
+    "content-encoding": "gzip",
+    "content-language": "en",
+    expires: "Mon, 02 Nov 2026 00:00:00 GMT",
+    "x-amz-meta-owner": "web",
+    "set-cookie": "upstream=1",
+    "x-amz-request-id": "s3-internal",
+  };
+  const path = "/api/ns/demo/r2/buckets/b/objects/a%2Fb.png";
+  /** @param {string} method */
+  const relayed = (method) => withMockedFetch(
+    makeRecordingFetch([], { response: () => new Response(null, { status: 200, headers: metadata }) }),
+    () => handlePanelRequest(panelRequest(path, { method, headers: { "x-admin-token": "t" } }), ENV, PAGE));
+
+  const head = await relayed("HEAD");
+  const renamed = { "cache-control": "x-wdl-object-cache-control", expires: "x-wdl-object-expires" };
+  for (const [name, value] of Object.entries(metadata)) {
+    if (name in renamed) continue;
+    const expected = name === "set-cookie" || name === "x-amz-request-id" ? null : value;
+    assert.equal(head.headers.get(name), expected, name);
+  }
+  assert.equal(head.headers.get("x-wdl-object-cache-control"), "max-age=60");
+  assert.equal(head.headers.get("x-wdl-object-expires"), "Mon, 02 Nov 2026 00:00:00 GMT");
+  assert.equal(head.headers.get("cache-control"), "no-store");
+  assert.equal(head.headers.get("expires"), null);
+
+  const get = await relayed("GET");
+  assert.equal(get.headers.get("content-type"), "image/png");
+  for (const name of ["content-length", "etag", "content-encoding", "x-amz-meta-owner"]) {
+    assert.equal(get.headers.get(name), null, name);
+  }
 });
 
 test("admin panel relay keeps every path under the configured Control URL", async () => {

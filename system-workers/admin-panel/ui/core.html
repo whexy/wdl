@@ -1,0 +1,512 @@
+<script nonce="__CSP_NONCE__">
+"use strict";
+
+// Shared runtime for the panel's scripts: DOM builder, Control client,
+// dialogs, the sidebar shell, and the hash router. View scripts register
+// renderers in VIEWS; boot runs once every script has loaded.
+
+const TOKEN_KEY = "wdl-admin-token";
+const state = { token: readToken(), whoami: null, tail: null, namespaces: null, renderId: 0 };
+const VIEWS = {};
+
+// Sidebar order of the per-namespace sections. A view script registers
+// VIEWS[id] for each.
+const NS_SECTIONS = [
+  ["workers", "Workers"],
+  ["d1", "D1"],
+  ["r2", "R2"],
+  ["workflows", "Workflows"],
+  ["ai", "AI"],
+  ["secrets", "Secrets"],
+  ["hosts", "Hosts"],
+  ["logs", "Logs"],
+];
+
+const $ = (id) => document.getElementById(id);
+const enc = encodeURIComponent;
+
+function readToken() {
+  try { return sessionStorage.getItem(TOKEN_KEY); } catch { return null; }
+}
+function writeToken(token) {
+  try {
+    if (token) sessionStorage.setItem(TOKEN_KEY, token);
+    else sessionStorage.removeItem(TOKEN_KEY);
+  } catch { /* the token still lives in memory for this tab */ }
+}
+
+// Every node is built through textContent / properties, never HTML strings,
+// so names and payloads from Control cannot inject markup.
+function h(tag, attrs, ...children) {
+  const el = document.createElement(tag);
+  // Children first, so a <select> already has the option its value names.
+  for (const child of children.flat(Infinity)) {
+    if (child === null || child === undefined || child === false) continue;
+    el.append(child instanceof Node ? child : String(child));
+  }
+  for (const [key, value] of Object.entries(attrs || {})) {
+    if (value === undefined || value === null) continue;
+    if (key.startsWith("on")) el.addEventListener(key.slice(2), value);
+    // `list` is a read-only property on <input>; only the attribute links a datalist.
+    else if (key in el && key !== "list") el[key] = value;
+    else if (value !== false) el.setAttribute(key, value === true ? "" : String(value));
+  }
+  return el;
+}
+
+// replaceChildren() would render a skipped (null) child as the text "null".
+function fill(el, ...children) {
+  el.replaceChildren(...children.flat(Infinity).filter((c) => c !== null && c !== undefined && c !== false));
+}
+
+// --- Control client --------------------------------------------------------
+
+class ApiError extends Error {
+  constructor(status, code, message, data) {
+    super(message);
+    this.status = status;
+    this.code = code;
+    this.data = data;
+  }
+}
+
+async function errorFrom(response) {
+  const data = await response.json().catch(() => null);
+  return new ApiError(
+    response.status,
+    data?.error ?? `http_${response.status}`,
+    data?.message ?? (response.statusText || `HTTP ${response.status}`),
+    data
+  );
+}
+
+// Relative, so the panel also works under an edge path prefix.
+function apiFetch(path, { method = "GET", body, signal, accept = "application/json" } = {}) {
+  const headers = { "x-admin-token": state.token, accept };
+  if (body !== undefined) headers["content-type"] = "application/json";
+  return fetch(`api${path}`, {
+    method,
+    headers,
+    body: body === undefined ? undefined : JSON.stringify(body),
+    signal,
+  });
+}
+
+async function api(path, options) {
+  const response = await apiFetch(path, options);
+  if (!response.ok) {
+    const error = await errorFrom(response);
+    if (response.status === 401) signOut(error.message);
+    throw error;
+  }
+  return response.json().catch(() => null);
+}
+
+// --- small building blocks -------------------------------------------------
+
+function errorLine(err) {
+  if (err?.name === "AbortError") return null;
+  return h("p", { className: "error", role: "alert" },
+    err instanceof ApiError ? h("span", { className: "code" }, err.code) : null,
+    err?.message ?? String(err));
+}
+
+function showError(slot, err) {
+  fill(slot, errorLine(err));
+}
+
+function formatTime(value) {
+  if (value === undefined || value === null || value === "") return "";
+  const date = new Date(typeof value === "number" ? value : String(value));
+  return Number.isNaN(date.getTime()) ? String(value) : date.toLocaleString();
+}
+
+function formatBytes(bytes) {
+  if (typeof bytes !== "number" || !Number.isFinite(bytes)) return "";
+  const units = ["B", "KiB", "MiB", "GiB", "TiB"];
+  let value = bytes;
+  let unit = 0;
+  while (value >= 1024 && unit < units.length - 1) { value /= 1024; unit += 1; }
+  return unit === 0 ? `${value} B` : `${value.toFixed(value < 10 ? 1 : 0)} ${units[unit]}`;
+}
+
+function button(label, onclick, { solid = false, title, type = "button" } = {}) {
+  return h("button", { type, className: solid ? "btn-solid" : "btn-glass", onclick, title }, label);
+}
+
+function linkButton(label, href, title) {
+  return h("a", { className: "btn-glass", href, title }, label);
+}
+
+// Runs an action with its button disabled and labelled with a short verb.
+async function busy(btn, verb, action) {
+  const label = btn.textContent;
+  btn.disabled = true;
+  btn.textContent = verb;
+  try {
+    return await action();
+  } finally {
+    btn.disabled = false;
+    btn.textContent = label;
+  }
+}
+
+function input(attrs) {
+  return h("input", { className: "input", autocomplete: "off", spellcheck: false, ...attrs });
+}
+
+function field(label, control) {
+  return h("label", { className: "field" }, h("span", null, label), control);
+}
+
+function facts(entries) {
+  return h("dl", { className: "facts" },
+    entries.filter(Boolean).flatMap(([term, value]) => [h("dt", null, term), h("dd", null, value)]));
+}
+
+function jsonBlock(value) {
+  return h("pre", { className: "json" }, JSON.stringify(value, null, 2));
+}
+
+function cell(value, className) {
+  return h("td", { className }, value);
+}
+
+function countCell(value) {
+  return h("td", { className: value === 0 ? "num faint" : "num" }, value);
+}
+
+function actionsCell(...buttons) {
+  return h("td", { className: "row-actions" }, h("div", null, buttons));
+}
+
+// A paper surface holding one table, under an optional heading. With no rows
+// it shows one muted line stating the fact, with the create action beside it.
+function tableBlock({ label, title, columns, rows, empty, action, status, after }) {
+  const head = title || (action && rows.length)
+    ? h("div", { className: "block-head" }, title ? h("h2", null, title) : h("span"), rows.length ? action : null)
+    : null;
+  return h("section", { className: "paper block", "aria-label": label ?? title },
+    head,
+    status,
+    rows.length === 0
+      ? h("div", { className: "empty" }, h("span", null, empty), action)
+      : h("div", { className: "table-scroll", tabIndex: 0 },
+        h("table", { className: "data" },
+          h("thead", null, h("tr", null, columns.map((c) =>
+            h("th", { scope: "col", className: c.num ? "num" : "" }, c.label ?? "")))),
+          h("tbody", null, rows))),
+    after);
+}
+
+// A titled paper block; the heading is the section's name, nothing more.
+function block(title, ...children) {
+  return h("section", { className: "paper block" },
+    title ? h("div", { className: "block-head" }, h("h2", null, title)) : null,
+    h("div", { className: "block-body" }, children));
+}
+
+function pageHead(crumbs, ...tools) {
+  const parts = crumbs.flatMap((crumb, index) => [
+    index > 0 ? h("span", { className: "sep", "aria-hidden": "true" }, "/") : null,
+    Array.isArray(crumb) ? h("a", { className: "nav-link", href: crumb[1] }, crumb[0]) : crumb,
+  ]);
+  return h("div", { className: "page-head" }, h("h1", null, parts), h("div", { className: "toolbar" }, tools));
+}
+
+function loading() {
+  return h("p", { className: "muted" }, "Loading…");
+}
+
+// Re-renders after an await only while the view that started them is still
+// current, so a slow response cannot paint over a page the operator left.
+function isCurrent(renderId) {
+  return renderId === state.renderId;
+}
+
+// --- dialog ----------------------------------------------------------------
+
+const dialog = $("dialog");
+
+// Opens the shared dialog. `content` is a node list; `onSubmit` runs with the
+// submit button busy, keeps the dialog open and shows its error when it
+// throws, and resolves the dialog with its return value otherwise.
+function openDialog({ title, content = [], submit, busyLabel, onSubmit = () => true, cancel = "Cancel", typeToConfirm }) {
+  const status = h("div");
+  const submitButton = h("button", { type: "submit", className: "btn-solid" }, submit);
+  const cancelButton = cancel
+    ? h("button", { type: "button", className: "btn-glass", onclick: () => dialog.close() }, cancel)
+    : null;
+  const body = [...content];
+  if (typeToConfirm) {
+    const confirmInput = input({
+      "aria-label": `Type ${typeToConfirm} to confirm`,
+      oninput: () => { submitButton.disabled = confirmInput.value !== typeToConfirm; },
+    });
+    submitButton.disabled = true;
+    body.push(field(h("span", null, "Type ", h("span", { className: "mono" }, typeToConfirm), " to confirm"), confirmInput));
+  }
+  let result = null;
+  const form = h("form", {
+    onsubmit: async (event) => {
+      event.preventDefault();
+      if (submitButton.disabled) return;
+      fill(status);
+      try {
+        const value = await busy(submitButton, busyLabel ?? `${submit}…`, () => onSubmit(form));
+        if (value === undefined) return;
+        result = value;
+        dialog.close();
+      } catch (err) {
+        showError(status, err);
+      }
+    },
+  },
+  h("h2", { id: "dialog-title" }, title),
+  body,
+  status,
+  h("div", { className: "dialog-actions" }, cancelButton, submitButton));
+  fill(dialog, form);
+  dialog.showModal();
+  (form.querySelector("input:not([readonly]), textarea, select") ?? submitButton).focus();
+  return new Promise((resolve) => {
+    dialog.addEventListener("close", () => {
+      fill(dialog);
+      resolve(result);
+    }, { once: true });
+  });
+}
+
+function confirmAction({ title, body, action, typeToConfirm }) {
+  return openDialog({
+    title,
+    content: body === undefined ? [] : [body],
+    submit: action,
+    typeToConfirm,
+  }).then(Boolean);
+}
+
+function notice(title, ...content) {
+  return openDialog({ title, content, submit: "Close", cancel: null });
+}
+
+// --- shell -----------------------------------------------------------------
+
+const OPS_KINDS = new Set(["ops", "ops-observer"]);
+const principal = () => state.whoami?.principal ?? null;
+const isOps = () => principal()?.kind === "ops";
+const isCrossNamespace = () => OPS_KINDS.has(principal()?.kind);
+
+function signOut(reason) {
+  stopTail();
+  state.renderId += 1;
+  state.token = null;
+  state.whoami = null;
+  state.namespaces = null;
+  writeToken(null);
+  renderSignIn(reason);
+}
+
+function setDrawer(open) {
+  $("sidebar").classList.toggle("open", open);
+  $("scrim").classList.toggle("open", open);
+  $("menu").setAttribute("aria-expanded", String(open));
+  if (open) $("sidebar").querySelector("a, input")?.focus();
+}
+
+function navLink(label, href, current) {
+  return h("a", {
+    className: current ? "nav-link nav-link-active" : "nav-link",
+    href,
+    "aria-current": current ? "page" : undefined,
+  }, label);
+}
+
+function namespaceSwitcher(ns) {
+  const list = h("datalist", { id: "ns-options" },
+    (state.namespaces ?? []).map((entry) => h("option", { value: entry.name })));
+  const box = input({
+    type: "search",
+    list: "ns-options",
+    value: ns ?? "",
+    placeholder: "Namespace",
+    "aria-label": "Namespace",
+    className: "input mono",
+  });
+  const go = () => {
+    const next = box.value.trim();
+    if (next && next !== ns) location.hash = `#/ns/${enc(next)}/workers`;
+  };
+  box.addEventListener("change", go);
+  box.addEventListener("keydown", (event) => { if (event.key === "Enter") go(); });
+  return h("div", { className: "ns-switch" }, box, list);
+}
+
+function renderSidebar(route) {
+  const ns = route.ns ?? principal()?.ns ?? null;
+  const global = [];
+  if (isCrossNamespace()) global.push(navLink("Namespaces", "#/", route.page === "namespaces"));
+  if (isOps()) global.push(navLink("Tokens", "#/tokens", route.page === "tokens"));
+  fill($("sidebar-body"),
+    h("a", { className: "wordmark", href: "#/" }, "WDL"),
+    global.length ? h("nav", { className: "side-nav", "aria-label": "Platform" }, global) : null,
+    principal()?.ns ? null : namespaceSwitcher(route.ns),
+    ns ? h("nav", { className: "side-nav", "aria-label": `Namespace ${ns}` },
+      NS_SECTIONS.map(([id, label]) => navLink(label, `#/ns/${enc(ns)}/${id}`, route.ns === ns && route.section === id)))
+      : null);
+}
+
+async function loadNamespaces() {
+  if (!isCrossNamespace() || state.namespaces) return;
+  try {
+    ({ namespaces: state.namespaces } = await api("/namespaces"));
+  } catch {
+    state.namespaces = [];
+  }
+}
+
+function renderWho() {
+  const p = principal();
+  $("who").textContent = [p?.ns ? `${p.kind} · ${p.ns}` : p?.kind, state.whoami?.platformVersion]
+    .filter(Boolean).join(" · ");
+  $("reload").hidden = !isOps();
+}
+
+function renderSignIn(reason) {
+  $("shell").hidden = true;
+  if (dialog.open) dialog.close();
+  const token = input({ type: "password", name: "token", required: true, "aria-label": "Admin token", placeholder: "Admin token" });
+  const status = h("div");
+  if (reason) fill(status, h("p", { className: "error", role: "alert" }, reason));
+  const submit = h("button", { type: "submit", className: "btn-solid" }, "Sign in");
+  const form = h("form", {
+    onsubmit: async (event) => {
+      event.preventDefault();
+      state.token = token.value.trim();
+      if (!state.token) return;
+      await busy(submit, "Signing in…", async () => {
+        try {
+          state.whoami = await api("/whoami");
+          writeToken(state.token);
+          route();
+        } catch (err) {
+          if (state.token) showError(status, err);
+        }
+      });
+    },
+  }, token, submit, status);
+  const signin = $("signin");
+  fill(signin, h("div", { className: "glass-card signin-card" },
+    h("div", { className: "glass-tint" }),
+    h("div", { className: "glow-blob blob-a" }),
+    h("div", { className: "glow-blob blob-b" }),
+    h("div", { className: "glass-shine" }),
+    h("div", { className: "glass-body" }, h("span", { className: "wordmark" }, "WDL"), form)));
+  signin.hidden = false;
+  token.focus();
+}
+
+async function reloadRoutes(btn) {
+  const ok = await confirmAction({
+    title: "Reload routes?",
+    body: h("p", null, "Rebuilds the declared-host gate and makes every gateway drop its route caches."),
+    action: "Reload",
+  });
+  if (!ok) return;
+  await busy(btn, "Reloading…", async () => {
+    let reload;
+    try {
+      ({ reload } = await api("/reload", { method: "POST" }));
+    } catch (err) {
+      if (!err?.data?.reload) {
+        await notice("Reload failed", errorLine(err));
+        return;
+      }
+      reload = err.data.reload;
+    }
+    const outcome = (result, detail) => {
+      if (!result) return "not run";
+      if (!result.ok) return result.error ? `failed: ${result.error}` : "failed";
+      return detail ? `ok · ${detail}` : "ok";
+    };
+    const { declarations: d, routes, patterns } = reload;
+    await notice(reload.ok ? "Routes reloaded" : "Reload incomplete", facts([
+      ["Host declarations", outcome(d, d?.ok && `${d.declaredHosts} hosts, ${d.declarationKeysRemoved} stale keys removed`)],
+      ["Route flush", outcome(routes, routes?.receivers !== undefined && `${routes.receivers} receivers`)],
+      ["Pattern flush", outcome(patterns, patterns?.receivers !== undefined && `${patterns.receivers} receivers`)],
+    ]));
+  });
+}
+
+// --- routing ---------------------------------------------------------------
+
+function parseRoute() {
+  const path = location.hash.replace(/^#\/?/, "").replace(/\/$/, "");
+  const parts = (path ? path.split("/") : [])
+    .map((part) => { try { return decodeURIComponent(part); } catch { return part; } });
+  if (parts[0] === "tokens") return { page: "tokens" };
+  if (parts[0] === "ns" && parts[1]) {
+    return { page: "ns", ns: parts[1], section: parts[2] || "workers", rest: parts.slice(3) };
+  }
+  return { page: "namespaces" };
+}
+
+function stopTail() {
+  state.tail?.abort();
+  state.tail = null;
+}
+
+async function route() {
+  stopTail();
+  if (dialog.open) dialog.close();
+  setDrawer(false);
+  if (!state.token) {
+    renderSignIn();
+    return;
+  }
+  if (!state.whoami) {
+    try {
+      state.whoami = await api("/whoami");
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 401) return;
+      renderSignIn(err.message);
+      return;
+    }
+  }
+  const current = parseRoute();
+  if (current.page === "namespaces" && !isCrossNamespace() && principal()?.ns) {
+    location.replace(`#/ns/${enc(principal().ns)}/workers`);
+    return;
+  }
+  $("signin").hidden = true;
+  $("shell").hidden = false;
+  renderWho();
+  state.renderId += 1;
+  const renderId = state.renderId;
+  const view = $("view");
+  fill(view);
+  await loadNamespaces();
+  if (!isCurrent(renderId)) return;
+  renderSidebar(current);
+  const render = current.page === "ns" ? VIEWS[current.section] : VIEWS[current.page];
+  if (!render) {
+    fill(view, pageHead(["Not found"]));
+    return;
+  }
+  render({ ...current, view, renderId });
+}
+
+function boot() {
+  $("sign-out").addEventListener("click", () => signOut());
+  $("reload").addEventListener("click", (event) => reloadRoutes(event.currentTarget));
+  $("menu").addEventListener("click", () => setDrawer(!$("sidebar").classList.contains("open")));
+  $("scrim").addEventListener("click", () => setDrawer(false));
+  addEventListener("keydown", (event) => {
+    if (event.key === "Escape" && $("sidebar").classList.contains("open")) setDrawer(false);
+  });
+  addEventListener("hashchange", route);
+  route();
+}
+
+document.addEventListener("DOMContentLoaded", boot);
+</script>
