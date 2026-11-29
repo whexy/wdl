@@ -17,6 +17,7 @@
         "runtime/tail-worker.js",
         "tests/integration/helpers/ws-roundtrip-runner.cjs",
         "system-workers/s3-cleanup/src/index.js",
+        "system-workers/admin-panel/src/index.js",
         "scripts/**/*.js",
         "scripts/**/*.mjs",
         // Only executable tests/manual repros are entries. Test helpers must be

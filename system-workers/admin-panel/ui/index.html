@@ -1,0 +1,748 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>WDL Admin</title>
+<style nonce="__CSP_NONCE__">
+:root {
+  color-scheme: light dark;
+  --bg: #fbfbfa;
+  --surface: #ffffff;
+  --text: #1b1c1d;
+  --muted: #6a6d70;
+  --line: #e3e3df;
+  --accent: #2453c7;
+  --danger: #b4232c;
+  --ok: #1f7a3f;
+  font: 14px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif;
+  background: var(--bg);
+  color: var(--text);
+}
+@media (prefers-color-scheme: dark) {
+  :root { --bg: #151617; --surface: #1d1f21; --text: #e6e6e3; --muted: #9a9d9f; --line: #2e3134; --accent: #8fb0ff; --danger: #ff8a8f; --ok: #7fd39b; }
+}
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+body { margin: 0; }
+header {
+  display: flex; align-items: center; gap: 16px;
+  padding: 10px 16px; border-bottom: 1px solid var(--line); background: var(--surface);
+}
+header nav { display: flex; gap: 6px; align-items: center; min-width: 0; }
+header nav a, header nav span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+header .who { margin-left: auto; color: var(--muted); display: flex; gap: 12px; align-items: center; }
+main { padding: 16px; max-width: 1100px; margin: 0 auto; }
+a { color: var(--accent); text-decoration: none; }
+a:hover { text-decoration: underline; }
+h1 { font-size: 20px; margin: 0 0 12px; }
+.spread h1 { margin: 0; }
+h2 { font-size: 15px; margin: 20px 0 8px; }
+button, input, select, textarea { font: inherit; color: inherit; }
+button {
+  border: 1px solid var(--line); background: var(--surface); border-radius: 6px;
+  padding: 4px 10px; cursor: pointer;
+}
+button:hover:not(:disabled) { border-color: var(--muted); }
+button:disabled { opacity: .5; cursor: default; }
+button.primary { background: var(--accent); border-color: var(--accent); color: var(--surface); }
+button.danger { color: var(--danger); }
+button.danger.primary { background: var(--danger); border-color: var(--danger); color: var(--surface); }
+button.link { border: 0; background: none; padding: 0; color: var(--accent); }
+input, select, textarea {
+  border: 1px solid var(--line); background: var(--surface); border-radius: 6px; padding: 4px 8px;
+}
+textarea { width: 100%; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+.mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+.muted { color: var(--muted); }
+.error { color: var(--danger); }
+.ok { color: var(--ok); }
+.row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.spread { justify-content: space-between; margin-bottom: 12px; }
+.tabs { display: flex; gap: 2px; border-bottom: 1px solid var(--line); margin-bottom: 16px; overflow-x: auto; }
+.tabs a { padding: 6px 12px; color: var(--muted); border-bottom: 2px solid transparent; }
+.tabs a[aria-current="page"] { color: var(--text); border-bottom-color: var(--accent); }
+.tabs a:hover { text-decoration: none; color: var(--text); }
+.table-wrapper { overflow: auto; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); }
+table { border-collapse: separate; border-spacing: 0; width: 100%; }
+th, td { text-align: left; padding: 7px 12px; border-bottom: 1px solid var(--line); white-space: nowrap; }
+tbody tr:last-child > * { border-bottom: 0; }
+thead th { position: sticky; top: 0; background: var(--surface); color: var(--muted); font-weight: 500; }
+td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
+td.zero { color: var(--muted); }
+.fill { width: 100%; }
+form > .row { margin-top: 8px; }
+td .row { flex-wrap: nowrap; }
+.signin { max-width: 380px; margin: 12vh auto; }
+.signin form { display: grid; gap: 10px; }
+.signin input { padding: 8px 10px; }
+.empty { padding: 24px; text-align: center; color: var(--muted); }
+dialog { border: 1px solid var(--line); border-radius: 10px; background: var(--surface); color: var(--text); padding: 20px; max-width: min(560px, calc(100vw - 32px)); }
+dialog:modal { overscroll-behavior: contain; }
+dialog::backdrop { background: rgb(0 0 0 / .35); overflow: hidden; overscroll-behavior: contain; }
+dialog h1 { font-size: 16px; }
+dialog dl { display: grid; grid-template-columns: max-content 1fr; gap: 4px 16px; margin: 12px 0; }
+dialog dt { color: var(--muted); }
+dialog dd { margin: 0; overflow-wrap: anywhere; }
+dialog .actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 16px; }
+dialog input { width: 100%; }
+.log { height: 60vh; overflow: auto; background: var(--surface); border: 1px solid var(--line); border-radius: 8px; padding: 8px 12px; margin: 0; font-size: 12px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.log .t { color: var(--muted); }
+.log .w { color: var(--accent); }
+.log .x { color: var(--danger); }
+.checks { display: flex; gap: 12px; flex-wrap: wrap; margin: 8px 0 12px; }
+.checks label { display: flex; gap: 4px; align-items: center; }
+</style>
+</head>
+<body>
+<header>
+  <nav id="crumbs" aria-label="Breadcrumb"><a href="#/">WDL</a></nav>
+  <div class="who" id="who" hidden>
+    <span id="who-text"></span>
+    <button type="button" class="link" id="sign-out">Sign out</button>
+  </div>
+</header>
+<main id="view"></main>
+
+<dialog id="confirm" aria-labelledby="confirm-title">
+  <h1 id="confirm-title"></h1>
+  <div id="confirm-body"></div>
+  <form method="dialog" class="actions">
+    <button value="cancel" id="confirm-cancel" autofocus>Cancel</button>
+    <button value="confirm" id="confirm-action" class="primary"></button>
+  </form>
+</dialog>
+
+<script nonce="__CSP_NONCE__">
+"use strict";
+
+const TOKEN_KEY = "wdl-admin-token";
+const view = document.getElementById("view");
+const crumbs = document.getElementById("crumbs");
+const state = { token: readToken(), whoami: null, tail: null };
+
+function readToken() {
+  try { return sessionStorage.getItem(TOKEN_KEY); } catch { return null; }
+}
+function writeToken(token) {
+  try {
+    if (token) sessionStorage.setItem(TOKEN_KEY, token);
+    else sessionStorage.removeItem(TOKEN_KEY);
+  } catch { /* the token still lives in memory for this tab */ }
+}
+
+// Every node is built through textContent / properties, never innerHTML, so
+// names and payloads from Control cannot inject markup.
+function h(tag, attrs, ...children) {
+  const el = document.createElement(tag);
+  for (const [key, value] of Object.entries(attrs || {})) {
+    if (value === undefined || value === null) continue;
+    if (key.startsWith("on")) el.addEventListener(key.slice(2), value);
+    else if (key in el) el[key] = value;
+    else if (value !== false) el.setAttribute(key, value === true ? "" : String(value));
+  }
+  for (const child of children.flat()) {
+    if (child === null || child === undefined || child === false) continue;
+    el.append(child instanceof Node ? child : String(child));
+  }
+  return el;
+}
+
+class ApiError extends Error {
+  constructor(status, code, message) {
+    super(message);
+    this.status = status;
+    this.code = code;
+  }
+}
+
+async function api(path, { method = "GET", body, signal } = {}) {
+  const headers = { "x-admin-token": state.token, accept: "application/json" };
+  if (body !== undefined) headers["content-type"] = "application/json";
+  const response = await fetch(`/api${path}`, {
+    method,
+    headers,
+    body: body === undefined ? undefined : JSON.stringify(body),
+    signal,
+  });
+  const data = await response.json().catch(() => null);
+  if (!response.ok) {
+    const error = new ApiError(
+      response.status,
+      data?.error ?? `http_${response.status}`,
+      data?.message ?? response.statusText
+    );
+    if (response.status === 401) signOut(error.message);
+    throw error;
+  }
+  return data;
+}
+
+const enc = encodeURIComponent;
+
+function errorLine(err) {
+  if (err?.name === "AbortError") return null;
+  const code = err instanceof ApiError ? `${err.code}: ` : "";
+  return h("p", { className: "error", role: "alert" }, code, err?.message ?? String(err));
+}
+
+function setCrumbs(...parts) {
+  crumbs.replaceChildren(h("a", { href: "#/" }, "WDL"));
+  for (const part of parts) crumbs.append(h("span", { className: "muted" }, "/"), part);
+}
+
+function table(label, columns, rows, emptyText) {
+  if (rows.length === 0) return h("div", { className: "table-wrapper" }, h("div", { className: "empty" }, emptyText));
+  return h("div", { className: "table-wrapper", tabIndex: 0, role: "region", "aria-label": label },
+    h("table", null,
+      h("thead", null, h("tr", null, columns.map((c) => c.label
+        ? h("th", { scope: "col", className: c.num ? "num" : "" }, c.label)
+        : h("td", { className: "fill" })))),
+      h("tbody", null, rows)));
+}
+
+function count(value) {
+  return h("td", { className: value === 0 ? "num zero" : "num" }, value);
+}
+
+function formatTime(value) {
+  const date = new Date(typeof value === "number" ? value : String(value));
+  return Number.isNaN(date.getTime()) ? String(value ?? "") : date.toLocaleString();
+}
+
+// --- confirm dialog --------------------------------------------------------
+
+const dialog = document.getElementById("confirm");
+
+function confirmAction({ title, body, action, danger = false, typeToConfirm, alertOnly = false }) {
+  document.getElementById("confirm-title").textContent = title;
+  document.getElementById("confirm-cancel").hidden = alertOnly;
+  const actionButton = document.getElementById("confirm-action");
+  actionButton.textContent = action;
+  actionButton.className = danger ? "danger primary" : "primary";
+  const content = [body];
+  if (typeToConfirm) {
+    const input = h("input", {
+      "aria-label": `Type ${typeToConfirm} to confirm`,
+      autocomplete: "off",
+      spellcheck: false,
+      oninput: () => { actionButton.disabled = input.value !== typeToConfirm; },
+    });
+    actionButton.disabled = true;
+    content.push(h("p", { className: "muted" }, "Type ", h("span", { className: "mono" }, typeToConfirm), " to confirm."), input);
+  } else {
+    actionButton.disabled = false;
+  }
+  document.getElementById("confirm-body").replaceChildren(...content);
+  dialog.returnValue = "";
+  dialog.showModal();
+  return new Promise((resolve) => {
+    dialog.addEventListener("close", () => {
+      const confirmed = dialog.returnValue === "confirm";
+      dialog.returnValue = "";
+      resolve(confirmed);
+    }, { once: true });
+  });
+}
+
+function facts(entries) {
+  return h("dl", null, entries.flatMap(([term, value]) => [h("dt", null, term), h("dd", null, value)]));
+}
+
+// --- auth ------------------------------------------------------------------
+
+function signOut(reason) {
+  stopTail();
+  state.token = null;
+  state.whoami = null;
+  writeToken(null);
+  renderSignIn(reason);
+}
+
+document.getElementById("sign-out").addEventListener("click", () => signOut());
+
+function renderWho() {
+  const who = document.getElementById("who");
+  if (!state.whoami) { who.hidden = true; return; }
+  const p = state.whoami.principal;
+  document.getElementById("who-text").textContent =
+    [p?.kind, p?.ns, state.whoami.platformVersion].filter(Boolean).join(" · ");
+  who.hidden = false;
+}
+
+function renderSignIn(reason) {
+  renderWho();
+  setCrumbs();
+  const input = h("input", {
+    type: "password", name: "token", autocomplete: "off", required: true,
+    "aria-label": "Admin token", placeholder: "Admin token",
+  });
+  const status = h("div");
+  if (reason) status.replaceChildren(h("p", { className: "error", role: "alert" }, reason));
+  const form = h("form", {
+    onsubmit: async (event) => {
+      event.preventDefault();
+      state.token = input.value.trim();
+      try {
+        state.whoami = await api("/whoami");
+        writeToken(state.token);
+        route();
+      } catch (err) {
+        if (state.token) status.replaceChildren(errorLine(err));
+      }
+    },
+  }, input, h("button", { className: "primary" }, "Sign in"), status);
+  view.replaceChildren(h("div", { className: "signin" }, h("h1", null, "Sign in"), form));
+  input.focus();
+}
+
+// --- namespaces list -------------------------------------------------------
+
+const NS_COLUMNS = [
+  { key: "name", label: "Namespace" },
+  { key: "workers", label: "Workers", num: true },
+  { key: "activeWorkers", label: "Active", num: true },
+  { key: "namespaceSecrets", label: "Secrets", num: true },
+  { key: "hosts", label: "Hosts", num: true },
+  { key: "d1Databases", label: "D1", num: true },
+  { key: "aiProviders", label: "AI", num: true },
+];
+
+async function renderNamespaces() {
+  setCrumbs();
+  const filter = h("input", { type: "search", placeholder: "Filter", "aria-label": "Filter namespaces" });
+  const body = h("div", null, h("p", { className: "muted" }, "Loading…"));
+  const refresh = h("button", { type: "button", onclick: () => load() }, "Refresh");
+  view.replaceChildren(
+    h("div", { className: "row spread" }, h("h1", null, "Namespaces"), h("div", { className: "row" }, filter, refresh)),
+    body);
+
+  let namespaces = [];
+  const draw = () => {
+    const needle = filter.value.trim().toLowerCase();
+    const rows = namespaces
+      .filter((ns) => ns.name.includes(needle))
+      .map((ns) => h("tr", null,
+        h("th", { scope: "row" }, h("a", { href: `#/ns/${enc(ns.name)}/workers` }, ns.name)),
+        NS_COLUMNS.slice(1).map((c) => count(ns[c.key]))));
+    body.replaceChildren(table("Namespaces", NS_COLUMNS, rows, needle ? "No matching namespaces" : "No namespaces"));
+  };
+  filter.addEventListener("input", draw);
+
+  async function load() {
+    refresh.disabled = true;
+    try {
+      ({ namespaces } = await api("/namespaces"));
+      draw();
+    } catch (err) {
+      body.replaceChildren(errorLine(err) ?? "");
+    } finally {
+      refresh.disabled = false;
+    }
+  }
+  await load();
+  filter.focus();
+}
+
+// --- namespace detail ------------------------------------------------------
+
+const TABS = [
+  ["workers", "Workers"],
+  ["secrets", "Secrets"],
+  ["hosts", "Hosts"],
+  ["d1", "D1"],
+  ["logs", "Logs"],
+];
+
+function renderNamespace(ns, tab) {
+  setCrumbs(h("span", { className: "mono" }, ns));
+  const panel = h("div");
+  view.replaceChildren(
+    h("h1", { className: "mono" }, ns),
+    h("nav", { className: "tabs", "aria-label": "Namespace sections" },
+      TABS.map(([id, label]) => h("a", {
+        href: `#/ns/${enc(ns)}/${id}`,
+        "aria-current": id === tab ? "page" : undefined,
+      }, label))),
+    panel);
+  const render = { workers: renderWorkers, secrets: renderSecrets, hosts: renderHosts, d1: renderD1, logs: renderLogs }[tab];
+  if (render) render(ns, panel);
+  else panel.replaceChildren(h("p", { className: "error" }, "Unknown section"));
+}
+
+async function renderWorkers(ns, panel) {
+  panel.replaceChildren(h("p", { className: "muted" }, "Loading…"));
+  const status = h("div");
+  let workers;
+  try {
+    ({ workers } = await api(`/ns/${enc(ns)}/workers`));
+  } catch (err) {
+    panel.replaceChildren(errorLine(err) ?? "");
+    return;
+  }
+  const reload = () => renderWorkers(ns, panel);
+
+  const rows = workers.map((worker) => {
+    const select = h("select", { "aria-label": `Version of ${worker.name}` },
+      worker.versions.toReversed().map((v) => h("option", { value: v, selected: v === worker.activeVersion }, v)));
+    const promote = h("button", {
+      type: "button",
+      disabled: worker.versions.length === 0 || select.value === worker.activeVersion,
+      onclick: async () => {
+        const version = select.value;
+        const ok = await confirmAction({
+          title: `Promote ${worker.name} to ${version}?`,
+          body: facts([
+            ["Namespace", ns],
+            ["Current", worker.activeVersion ?? "not active"],
+            ["New", version],
+          ]),
+          action: "Promote",
+        });
+        if (!ok) return;
+        try {
+          await api(`/ns/${enc(ns)}/worker/${enc(worker.name)}/promote`, { method: "POST", body: { version } });
+          await reload();
+        } catch (err) {
+          status.replaceChildren(errorLine(err) ?? "");
+        }
+      },
+    }, "Promote");
+    select.addEventListener("change", () => { promote.disabled = select.value === worker.activeVersion; });
+
+    const remove = h("button", {
+      type: "button", className: "danger",
+      onclick: () => deleteWorker(ns, worker.name, status, reload),
+    }, "Delete");
+
+    return h("tr", null,
+      h("th", { scope: "row", className: "mono" }, worker.name),
+      h("td", { className: worker.activeVersion ? "mono" : "muted" }, worker.activeVersion ?? "inactive"),
+      h("td", { className: "num" }, worker.versionCount),
+      h("td", { className: worker.hasSecrets ? "" : "muted" }, worker.hasSecrets ? "yes" : "no"),
+      h("td", { className: "fill" }, h("div", { className: "row" }, worker.versions.length ? [select, promote] : null, remove)));
+  });
+
+  panel.replaceChildren(status, table("Workers", [
+    { label: "Worker" }, { label: "Active" }, { label: "Versions", num: true }, { label: "Secrets" }, { label: "" },
+  ], rows, "No workers"));
+}
+
+async function deleteWorker(ns, name, status, reload) {
+  const path = `/ns/${enc(ns)}/worker/${enc(name)}/delete`;
+  let plan;
+  try {
+    plan = await api(`${path}?dry_run=1`, { method: "POST" });
+  } catch (err) {
+    status.replaceChildren(errorLine(err) ?? "");
+    return;
+  }
+  const blocked = plan.blockers?.length || plan.workflowBlocker;
+  const impact = facts([
+    ["Active version", plan.activeDeleted ?? "none"],
+    ["Versions", plan.versionsDeleted.length ? plan.versionsDeleted.join(", ") : "none"],
+    ["Hosts", plan.affectedHosts.length ? plan.affectedHosts.join(", ") : "none"],
+    ["Queue consumers", plan.queueConsumersRemoved],
+    ["Worker secrets", plan.hasWorkerSecrets ? "deleted" : "none"],
+    ["Durable Object storage", plan.durableObjects?.storageRetention?.retained
+      ? `retained (${plan.durableObjects.storageRetention.objects} objects)` : "none"],
+  ]);
+  if (blocked) {
+    const reasons = [
+      ...(plan.blockers ?? []).map((b) => b.message ?? JSON.stringify(b)),
+      ...(plan.workflowBlocker ? [plan.workflowBlocker.message] : []),
+    ];
+    await confirmAction({
+      title: `${name} cannot be deleted`,
+      body: [impact, h("ul", { className: "error" }, reasons.map((r) => h("li", null, r)))],
+      action: "Close",
+      alertOnly: true,
+    });
+    return;
+  }
+  if (plan.noop) {
+    status.replaceChildren(h("p", { className: "muted" }, `${name} has nothing left to delete.`));
+    return;
+  }
+  const ok = await confirmAction({
+    title: `Delete ${name}?`,
+    body: impact,
+    action: "Delete",
+    danger: true,
+    typeToConfirm: name,
+  });
+  if (!ok) return;
+  try {
+    await api(path, { method: "POST" });
+    await reload();
+  } catch (err) {
+    status.replaceChildren(errorLine(err) ?? "");
+  }
+}
+
+async function renderSecrets(ns, panel) {
+  panel.replaceChildren(h("p", { className: "muted" }, "Loading…"));
+  const status = h("div");
+  const reload = () => renderSecrets(ns, panel);
+  let keys;
+  try {
+    ({ keys } = await api(`/ns/${enc(ns)}/secrets`));
+  } catch (err) {
+    panel.replaceChildren(errorLine(err) ?? "");
+    return;
+  }
+
+  const rows = keys.map((key) => h("tr", null,
+    h("th", { scope: "row", className: "mono" }, key),
+    h("td", { className: "fill" }, h("button", {
+      type: "button", className: "danger",
+      onclick: async () => {
+        const ok = await confirmAction({
+          title: `Delete namespace secret ${key}?`,
+          body: h("p", null, "Workers in ", h("span", { className: "mono" }, ns), " lose it on their next cold load."),
+          action: "Delete",
+          danger: true,
+        });
+        if (!ok) return;
+        try {
+          await api(`/ns/${enc(ns)}/secrets/${enc(key)}`, { method: "DELETE" });
+          await reload();
+        } catch (err) {
+          status.replaceChildren(errorLine(err) ?? "");
+        }
+      },
+    }, "Delete"))));
+
+  const keyInput = h("input", { required: true, placeholder: "KEY", "aria-label": "Secret name", className: "mono", autocomplete: "off", spellcheck: false });
+  const valueInput = h("input", { type: "password", placeholder: "Value", "aria-label": "Secret value", autocomplete: "new-password" });
+  const form = h("form", {
+    className: "row",
+    onsubmit: async (event) => {
+      event.preventDefault();
+      try {
+        await api(`/ns/${enc(ns)}/secrets/${enc(keyInput.value.trim())}`, { method: "PUT", body: { value: valueInput.value } });
+        await reload();
+      } catch (err) {
+        status.replaceChildren(errorLine(err) ?? "");
+      }
+    },
+  }, keyInput, valueInput, h("button", { className: "primary" }, "Set"),
+  h("span", { className: "muted" }, "Takes effect on each worker's next cold load."));
+
+  panel.replaceChildren(
+    status,
+    table("Namespace secrets", [{ label: "Namespace secret" }, { label: "" }], rows, "No namespace secrets"),
+    h("h2", null, "Set a namespace secret"),
+    form);
+}
+
+async function renderHosts(ns, panel) {
+  panel.replaceChildren(h("p", { className: "muted" }, "Loading…"));
+  let hosts;
+  try {
+    ({ hosts } = await api(`/ns/${enc(ns)}/hosts`));
+  } catch (err) {
+    panel.replaceChildren(errorLine(err) ?? "");
+    return;
+  }
+  const status = h("div");
+  const area = h("textarea", { rows: Math.max(4, hosts.length + 1), spellcheck: false, "aria-label": "Declared hosts, one per line" });
+  area.value = hosts.join("\n");
+  const save = h("button", { type: "submit", className: "primary" }, "Save");
+  const form = h("form", {
+    onsubmit: async (event) => {
+      event.preventDefault();
+      const next = area.value.split(/\s+/).filter(Boolean);
+      const removed = hosts.filter((host) => !next.includes(host));
+      const added = next.filter((host) => !hosts.includes(host));
+      if (removed.length === 0 && added.length === 0) return;
+      const ok = await confirmAction({
+        title: `Update hosts for ${ns}?`,
+        body: facts([
+          ["Add", added.length ? added.join(", ") : "none"],
+          ["Remove", removed.length ? removed.join(", ") : "none"],
+        ]),
+        action: "Save",
+        danger: removed.length > 0,
+      });
+      if (!ok) return;
+      save.disabled = true;
+      try {
+        ({ hosts } = await api(`/ns/${enc(ns)}/hosts`, { method: "POST", body: { hosts: next } }));
+        area.value = hosts.join("\n");
+        status.replaceChildren(h("p", { className: "ok", role: "status" }, "Saved."));
+      } catch (err) {
+        status.replaceChildren(errorLine(err) ?? "");
+      } finally {
+        save.disabled = false;
+      }
+    },
+  }, area, h("div", { className: "row" }, save, h("span", { className: "muted" }, "One host per line.")));
+  panel.replaceChildren(status, form);
+}
+
+async function renderD1(ns, panel) {
+  panel.replaceChildren(h("p", { className: "muted" }, "Loading…"));
+  let databases;
+  try {
+    ({ databases } = await api(`/ns/${enc(ns)}/d1/databases`));
+  } catch (err) {
+    panel.replaceChildren(errorLine(err) ?? "");
+    return;
+  }
+  const rows = databases.map((db) => h("tr", null,
+    h("th", { scope: "row", className: "mono" }, db.databaseName),
+    h("td", { className: "mono muted" }, db.databaseId),
+    h("td", null, formatTime(db.createdAt))));
+  panel.replaceChildren(table("D1 databases", [{ label: "Database" }, { label: "ID" }, { label: "Created" }], rows, "No D1 databases"));
+}
+
+// --- live tail -------------------------------------------------------------
+
+function stopTail() {
+  state.tail?.abort();
+  state.tail = null;
+}
+
+async function renderLogs(ns, panel) {
+  panel.replaceChildren(h("p", { className: "muted" }, "Loading…"));
+  let workers;
+  try {
+    ({ workers } = await api(`/ns/${enc(ns)}/workers`));
+  } catch (err) {
+    panel.replaceChildren(errorLine(err) ?? "");
+    return;
+  }
+  const active = workers.filter((w) => w.activeVersion);
+  if (active.length === 0) {
+    panel.replaceChildren(h("div", { className: "empty" }, "No active workers"));
+    return;
+  }
+  const boxes = active.map((w) => h("input", { type: "checkbox", value: w.name, checked: active.length === 1 }));
+  const output = h("pre", { className: "log", "aria-live": "off" });
+  const status = h("span", { className: "muted" });
+  const toggle = h("button", { type: "button", className: "primary" }, "Start");
+
+  toggle.addEventListener("click", () => {
+    if (state.tail) {
+      stopTail();
+      toggle.textContent = "Start";
+      status.textContent = "Stopped";
+      return;
+    }
+    const names = boxes.filter((b) => b.checked).map((b) => b.value);
+    if (names.length === 0) {
+      status.textContent = "Select at least one worker";
+      return;
+    }
+    toggle.textContent = "Stop";
+    status.textContent = "Connecting…";
+    tail(ns, names, output, status).finally(() => {
+      toggle.textContent = "Start";
+    });
+  });
+
+  panel.replaceChildren(
+    h("div", { className: "checks" }, boxes.map((box) => h("label", { className: "mono" }, box, box.value))),
+    h("div", { className: "row spread" },
+      h("div", { className: "row" }, toggle, status),
+      h("button", { type: "button", onclick: () => output.replaceChildren() }, "Clear")),
+    output);
+}
+
+function appendLogLine(output, frame) {
+  let payload;
+  try { payload = JSON.parse(frame.data); } catch { payload = { message: frame.data }; }
+  const { event, worker, timestamp, ...rest } = payload ?? {};
+  const name = frame.event || event || "message";
+  const stick = output.scrollTop + output.clientHeight >= output.scrollHeight - 4;
+  output.append(h("div", null,
+    h("span", { className: "t" }, formatTime(timestamp ?? Date.now())), " ",
+    worker ? h("span", { className: "w" }, worker) : null, worker ? " " : null,
+    h("span", { className: /exception|warning/.test(name) ? "x" : "" }, name), " ",
+    JSON.stringify(rest)));
+  while (output.childElementCount > 2000) output.firstElementChild.remove();
+  if (stick) output.scrollTop = output.scrollHeight;
+}
+
+async function tail(ns, names, output, status) {
+  const controller = new AbortController();
+  state.tail = controller;
+  const query = names.map((n) => `worker=${enc(n)}`).join("&");
+  try {
+    const response = await fetch(`/api/ns/${enc(ns)}/logs/tail?${query}`, {
+      headers: { "x-admin-token": state.token, accept: "text/event-stream" },
+      signal: controller.signal,
+    });
+    if (!response.ok) {
+      const data = await response.json().catch(() => null);
+      throw new ApiError(response.status, data?.error ?? `http_${response.status}`, data?.message ?? response.statusText);
+    }
+    status.textContent = "Live";
+    const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
+    let buffer = "";
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buffer += value;
+      let end;
+      while ((end = buffer.indexOf("\n\n")) >= 0) {
+        const block = buffer.slice(0, end);
+        buffer = buffer.slice(end + 2);
+        const frame = { event: "", data: "" };
+        const data = [];
+        for (const line of block.split("\n")) {
+          if (line.startsWith("data:")) data.push(line.slice(5).trimStart());
+          else if (line.startsWith("event:")) frame.event = line.slice(6).trim();
+        }
+        if (data.length) {
+          frame.data = data.join("\n");
+          appendLogLine(output, frame);
+        }
+      }
+    }
+    status.textContent = "Session ended";
+  } catch (err) {
+    if (err?.name === "AbortError") return;
+    status.textContent = "";
+    status.replaceChildren(errorLine(err) ?? "");
+  } finally {
+    if (state.tail === controller) state.tail = null;
+  }
+}
+
+// --- routing ---------------------------------------------------------------
+
+async function route() {
+  stopTail();
+  if (dialog.open) dialog.close();
+  if (!state.token) {
+    renderSignIn();
+    return;
+  }
+  if (!state.whoami) {
+    try {
+      state.whoami = await api("/whoami");
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 401) return;
+      view.replaceChildren(errorLine(err) ?? "");
+      return;
+    }
+  }
+  renderWho();
+  const parts = location.hash.replace(/^#\/?/, "").split("/").map((part) => {
+    try { return decodeURIComponent(part); } catch { return part; }
+  });
+  if (parts[0] === "ns" && parts[1]) {
+    renderNamespace(parts[1], parts[2] || "workers");
+  } else {
+    renderNamespaces();
+  }
+}
+
+addEventListener("hashchange", route);
+route();
+</script>
+</body>
+</html>
