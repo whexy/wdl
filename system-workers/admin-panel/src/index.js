@@ -1,5 +1,11 @@
-import PAGE from "../ui/index.html";
-import { handlePanelRequest } from "./panel.js";
+import SHELL from "../ui/index.html";
+import CORE from "../ui/core.html";
+import WORKERS from "../ui/workers.html";
+import DATA from "../ui/data.html";
+import PLATFORM from "../ui/platform.html";
+import { assemblePage, handlePanelRequest } from "./panel.js";
+
+const PAGE = assemblePage(SHELL, [CORE, WORKERS, DATA, PLATFORM]);
 
 export default {
   /** @param {Request} request @param {import("./panel.js").PanelEnv} env */

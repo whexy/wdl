@@ -10,11 +10,30 @@ import { bytesToBase64 } from "../../../shared/base64.js";
 const SERVICE = "admin-panel";
 const API_PREFIX = "/api/";
 const NONCE_PLACEHOLDER = "__CSP_NONCE__";
+const SCRIPTS_PLACEHOLDER = "<!--panel:scripts-->";
 
 // Only what the Control API reads. Cookies, forwarding headers, and other
 // ambient browser state stay out of the upstream request.
 const FORWARDED_REQUEST_HEADERS = ["x-admin-token", "content-type", "accept", "last-event-id"];
 const FORWARDED_RESPONSE_HEADERS = ["content-type", "x-request-id"];
+// R2 object metadata, which Control answers on HEAD. A HEAD response has no
+// body, so these cannot disagree with bytes the relay re-streams (a forwarded
+// content-length could, once fetch has decoded a content-encoding).
+const FORWARDED_HEAD_RESPONSE_HEADERS = [
+  "content-length",
+  "etag",
+  "last-modified",
+  "content-disposition",
+  "content-encoding",
+  "content-language",
+];
+// The object's own caching headers would replace the relay's `no-store`, so
+// they come back renamed.
+const RENAMED_HEAD_RESPONSE_HEADERS = [
+  ["cache-control", "x-wdl-object-cache-control"],
+  ["expires", "x-wdl-object-expires"],
+];
+const FORWARDED_HEAD_RESPONSE_PREFIX = "x-amz-meta-";
 
 const BASE_SECURITY_HEADERS = {
   "x-content-type-options": "nosniff",
@@ -53,6 +72,18 @@ function controlBase(value) {
   }
   if (url.protocol !== "https:" && url.protocol !== "http:") return null;
   return { origin: url.origin, prefix: url.pathname.replace(/\/+$/, "") };
+}
+
+// The page ships as several Text modules (one shell, one file per script) so
+// no single file grows unwieldy; the CLI types modules by file extension, so
+// browser code cannot be a `.js` module.
+/** @param {string} shell @param {string[]} scripts */
+export function assemblePage(shell, scripts) {
+  const [head, tail, ...rest] = shell.split(SCRIPTS_PLACEHOLDER);
+  if (tail === undefined || rest.length > 0) {
+    throw new Error(`admin panel shell must contain ${SCRIPTS_PLACEHOLDER} exactly once`);
+  }
+  return head + scripts.join("\n") + tail;
 }
 
 /** @param {string} nonce */
@@ -142,6 +173,19 @@ async function relay(request, url, env) {
   for (const name of FORWARDED_RESPONSE_HEADERS) {
     const value = upstream.headers.get(name);
     if (value !== null) responseHeaders.set(name, value);
+  }
+  if (request.method === "HEAD") {
+    for (const name of FORWARDED_HEAD_RESPONSE_HEADERS) {
+      const value = upstream.headers.get(name);
+      if (value !== null) responseHeaders.set(name, value);
+    }
+    for (const [name, renamed] of RENAMED_HEAD_RESPONSE_HEADERS) {
+      const value = upstream.headers.get(name);
+      if (value !== null) responseHeaders.set(renamed, value);
+    }
+    for (const [name, value] of upstream.headers) {
+      if (name.startsWith(FORWARDED_HEAD_RESPONSE_PREFIX)) responseHeaders.set(name, value);
+    }
   }
   return new Response(upstream.body, { status: upstream.status, headers: responseHeaders });
 }

@@ -1,0 +1,419 @@
+<script nonce="__CSP_NONCE__">
+"use strict";
+
+// Namespaces, tokens, workflows, and AI providers.
+
+VIEWS.namespaces = async function renderNamespaces({ view, renderId }) {
+  const filter = input({ type: "search", placeholder: "Filter", "aria-label": "Filter namespaces" });
+  const body = h("div", null, loading());
+  const refresh = button("Refresh", () => busy(refresh, "Refreshing…", load));
+  fill(view, pageHead(["Namespaces"], filter, refresh), body);
+
+  let namespaces = [];
+  const draw = () => {
+    const needle = filter.value.trim().toLowerCase();
+    const rows = namespaces
+      .filter((ns) => ns.name.toLowerCase().includes(needle))
+      .map((ns) => h("tr", null,
+        h("th", { scope: "row", className: "mono" }, h("a", { className: "link", href: `#/ns/${enc(ns.name)}/workers` }, ns.name)),
+        countCell(ns.workers), countCell(ns.activeWorkers), countCell(ns.namespaceSecrets),
+        countCell(ns.hosts), countCell(ns.d1Databases), countCell(ns.aiProviders)));
+    fill(body, tableBlock({
+      label: "Namespaces",
+      columns: [{ label: "Namespace" }, ...["Workers", "Active", "Secrets", "Hosts", "D1", "AI"].map((label) => ({ label, num: true }))],
+      rows,
+      empty: needle ? "No matching namespaces" : "No namespaces",
+    }));
+  };
+  filter.addEventListener("input", draw);
+
+  async function load() {
+    try {
+      ({ namespaces } = await api("/namespaces"));
+      state.namespaces = namespaces;
+      if (isCurrent(renderId)) draw();
+    } catch (err) {
+      if (isCurrent(renderId)) showError(body, err);
+    }
+  }
+  await load();
+  if (isCurrent(renderId)) filter.focus();
+};
+
+// --- tokens (ops only) -------------------------------------------------------
+
+// Issuable kinds; `ops` is bootstrap-only. Bound kinds need a namespace.
+const TOKEN_KINDS = [
+  ["ns", "tenant"],
+  ["platform", "platform-tier"],
+  ["platform-observer", "platform-tier"],
+  ["ops-observer", null],
+  ["token-issuer", null],
+];
+const BOOTSTRAP_TOKEN_ID = "bootstrap";
+
+VIEWS.tokens = async function renderTokens({ view, renderId }) {
+  const body = h("div", null, loading());
+  const reload = () => renderTokens({ view, renderId });
+  fill(view, pageHead(["Tokens"], button("Refresh", reload)), body);
+  let tokens;
+  try {
+    ({ tokens } = await api("/auth/tokens"));
+  } catch (err) {
+    if (isCurrent(renderId)) showError(body, err);
+    return;
+  }
+  if (!isCurrent(renderId)) return;
+  const status = h("div", { className: "status" });
+  const issue = button("Issue token", async () => {
+    if (await issueToken()) reload();
+  });
+  const rows = tokens.map((token) => {
+    const lifecycle = token.revokedAt ? "revoked" : token.expiredAt ? "expired" : "";
+    const revoke = button("Revoke", async () => {
+      const ok = await confirmAction({
+        title: `Revoke ${token.tokenId}?`,
+        body: facts([["Kind", token.kind], ["Namespace", token.ns ?? "all"], ["Label", token.label ?? ""]]),
+        action: "Revoke",
+      });
+      if (!ok) return;
+      await busy(revoke, "Revoking…", async () => {
+        try {
+          await api(`/auth/tokens/${enc(token.tokenId)}`, { method: "DELETE" });
+          await reload();
+        } catch (err) {
+          showError(status, err);
+        }
+      });
+    });
+    if (token.tokenId === BOOTSTRAP_TOKEN_ID) {
+      revoke.disabled = true;
+      revoke.title = "Rotated through BOOTSTRAP_TOKEN and a redeploy";
+    }
+    return h("tr", null,
+      h("th", { scope: "row", className: "mono" }, token.tokenId),
+      cell(token.kind),
+      cell(token.ns ?? "", token.ns ? "mono" : ""),
+      cell(token.label ?? ""),
+      cell(formatTime(token.createdAt)),
+      cell(formatTime(token.expiresAt)),
+      cell(lifecycle, "faint"),
+      lifecycle ? cell("") : actionsCell(revoke));
+  });
+  fill(body, tableBlock({
+    label: "Tokens",
+    columns: ["Token", "Kind", "Namespace", "Label", "Created", "Expires", "State", ""].map((label) => ({ label })),
+    rows,
+    empty: "No tokens",
+    action: issue,
+    status,
+  }));
+};
+
+async function issueToken() {
+  const kind = h("select", { className: "input", "aria-label": "Kind" },
+    TOKEN_KINDS.map(([value]) => h("option", { value }, value)));
+  const ns = input({ "aria-label": "Namespace", className: "input mono" });
+  const label = input({ "aria-label": "Label", maxLength: 128 });
+  const expires = input({ type: "datetime-local", "aria-label": "Expires" });
+  const templates = input({ "aria-label": "Issue templates", placeholder: "template-a, template-b", className: "input mono" });
+  const nsField = field("Namespace", ns);
+  const templatesField = field("Issue templates", templates);
+  const sync = () => {
+    const bound = TOKEN_KINDS.find(([value]) => value === kind.value)[1];
+    nsField.hidden = !bound;
+    ns.required = Boolean(bound);
+    templatesField.hidden = kind.value !== "token-issuer";
+  };
+  kind.addEventListener("change", sync);
+  sync();
+  const issued = await openDialog({
+    title: "Issue token",
+    content: [field("Kind", kind), nsField, templatesField, field("Label", label), field("Expires", expires)],
+    submit: "Issue",
+    busyLabel: "Issuing…",
+    onSubmit: () => {
+      const request = { kind: kind.value };
+      if (!nsField.hidden) request.ns = ns.value.trim();
+      if (!templatesField.hidden) request.issueTemplates = templates.value.split(/[\s,]+/).filter(Boolean);
+      if (label.value.trim()) request.label = label.value.trim();
+      if (expires.value) request.expiresAt = new Date(expires.value).toISOString();
+      return api("/auth/tokens", { method: "POST", body: request });
+    },
+  });
+  if (!issued) return false;
+  await showIssuedToken(issued);
+  return true;
+}
+
+async function showIssuedToken({ token, tokenId }) {
+  const secret = input({ value: token, readOnly: true, "aria-label": "Token", className: "input mono" });
+  const copy = button("Copy", async () => {
+    try {
+      await navigator.clipboard.writeText(token);
+      copy.textContent = "Copied";
+    } catch {
+      secret.focus();
+    }
+  });
+  secret.addEventListener("focus", () => secret.select());
+  await notice("Token issued",
+    facts([["Token ID", h("span", { className: "mono" }, tokenId)]]),
+    h("div", { className: "inline-form" }, h("div", { className: "grow" }, secret), copy),
+    h("p", { className: "muted" }, "Shown once. Control keeps only its hash."));
+}
+
+// --- workflows -----------------------------------------------------------------
+
+const workflowsPath = (ns) => `/ns/${enc(ns)}/workflows`;
+const workflowHash = (ns, ...parts) => `#/ns/${enc(ns)}/workflows${parts.map((p) => `/${enc(p)}`).join("")}`;
+const withCursor = (path, cursor) => (cursor ? `${path}${path.includes("?") ? "&" : "?"}cursor=${enc(cursor)}` : path);
+
+VIEWS.workflows = (route) => {
+  const [worker, workflow, instance] = route.rest;
+  if (instance) return renderInstance(route, worker, workflow, instance);
+  if (workflow) return renderInstances(route, worker, workflow);
+  return renderWorkflowList(route);
+};
+
+function renderWorkflowList({ ns, view, renderId }) {
+  fill(view, pageHead(["Workflows"]), pagedTable({
+    label: "Workflows",
+    columns: [{ label: "Workflow" }, { label: "Worker" }, { label: "Class" }, { label: "Binding" }, { label: "State" }],
+    empty: "No workflows",
+    renderId,
+    fetchPage: (cursor) => api(withCursor(workflowsPath(ns), cursor)),
+    rowsFor: (page) => page.workflows.map((wf) => h("tr", null,
+      h("th", { scope: "row", className: "mono" }, h("a", { className: "link", href: workflowHash(ns, wf.worker, wf.name) }, wf.name)),
+      h("td", { className: "mono" }, h("a", { className: "link", href: workerHash(ns, wf.worker) }, wf.worker)),
+      cell(wf.className, "mono"),
+      cell(wf.binding ?? "", "mono"),
+      cell(wf.retired ? "retired" : "", "faint"))),
+  }));
+}
+
+function renderInstances({ ns, view, renderId }, worker, workflow) {
+  fill(view, 
+    pageHead([["Workflows", workflowHash(ns)], h("span", { className: "mono" }, `${worker} / ${workflow}`)]),
+    pagedTable({
+      label: "Instances",
+      columns: [{ label: "Instance" }, { label: "Status" }],
+      empty: "No instances",
+      renderId,
+      fetchPage: (cursor) => api(withCursor(`${workflowsPath(ns)}/${enc(worker)}/${enc(workflow)}/instances`, cursor)),
+      rowsFor: (page) => page.instances.map((instance) => h("tr", null,
+        h("th", { scope: "row", className: "mono" },
+          h("a", { className: "link", href: workflowHash(ns, worker, workflow, instance.id) }, instance.id)),
+        cell(instance.status))),
+    }));
+}
+
+const LIFECYCLE = [
+  ["pause", "Pause", "Pausing…", null],
+  ["resume", "Resume", "Resuming…", null],
+  ["restart", "Restart", "Restarting…", "Restarts from the first step and discards recorded step results."],
+  ["terminate", "Terminate", "Terminating…", "Stops the instance for good."],
+];
+
+async function renderInstance({ ns, view, renderId }, worker, workflow, id) {
+  const path = `${workflowsPath(ns)}/${enc(worker)}/${enc(workflow)}/instances/${enc(id)}`;
+  const reload = () => renderInstance({ ns, view, renderId }, worker, workflow, id);
+  const status = h("div");
+  const actions = LIFECYCLE.map(([action, label, verb, consequence]) => {
+    const btn = button(label, async () => {
+      if (consequence) {
+        const ok = await confirmAction({ title: `${label} ${id}?`, body: h("p", null, consequence), action: label });
+        if (!ok) return;
+      }
+      await busy(btn, verb, async () => {
+        try {
+          await api(`${path}/${action}`, { method: "POST" });
+          await reload();
+        } catch (err) {
+          showError(status, err);
+        }
+      });
+    });
+    return btn;
+  });
+  const body = h("div", null, loading());
+  fill(view, 
+    pageHead([
+      ["Workflows", workflowHash(ns)],
+      [`${worker} / ${workflow}`, workflowHash(ns, worker, workflow)],
+      h("span", { className: "mono" }, id),
+    ], ...actions),
+    status,
+    body);
+  let instance;
+  try {
+    instance = await api(`${path}?includeSteps=true`);
+  } catch (err) {
+    if (isCurrent(renderId)) showError(body, err);
+    return;
+  }
+  if (!isCurrent(renderId)) return;
+  const steps = instance.steps?.entries ?? [];
+  fill(body, 
+    block(null, facts([["Status", instance.status]])),
+    instance.output == null ? null : block("Output", jsonBlock(instance.output)),
+    instance.error == null ? null : block("Error", jsonBlock(instance.error)),
+    tableBlock({
+      title: "Steps",
+      columns: [{ label: "#", num: true }, { label: "Step" }, { label: "Status" }, { label: "Attempt", num: true }, { label: "Completed" }],
+      rows: steps.map((step) => h("tr", null,
+        h("td", { className: "num" }, step.ordinal),
+        h("th", { scope: "row", className: "mono" }, step.name),
+        cell(step.status),
+        countCell(step.attempt),
+        cell(formatTime(step.completedAtMs)))),
+      empty: "No steps",
+      after: instance.steps?.truncated ? h("p", { className: "more muted" }, "More steps not shown") : null,
+    }));
+}
+
+// --- AI providers ------------------------------------------------------------
+
+const aiPath = (ns) => `/ns/${enc(ns)}/ai`;
+const PROVIDER_TEMPLATE = {
+  kind: "openai",
+  models: { default: { upstreamModel: "", protocol: "responses", transports: ["http", "sse"] } },
+};
+
+VIEWS.ai = function renderAi({ ns, view, renderId }) {
+  const providers = h("div", null, loading());
+  const models = h("div", null, loading());
+  const reload = () => renderAi({ ns, view, renderId });
+  fill(view, pageHead(["AI"], button("Refresh", reload)), providers, models);
+  renderProviders({ ns, slot: providers, renderId, reload });
+  renderModels({ ns, slot: models, renderId });
+};
+
+async function renderProviders({ ns, slot, renderId, reload }) {
+  let list;
+  try {
+    ({ providers: list } = await api(`${aiPath(ns)}/providers`));
+  } catch (err) {
+    if (isCurrent(renderId)) fill(slot, block("Providers", errorLine(err)));
+    return;
+  }
+  if (!isCurrent(renderId)) return;
+  const status = h("div", { className: "status" });
+  const create = button("New provider", async () => {
+    if (await editProvider(ns, null)) reload();
+  });
+  const rows = list.map((provider) => {
+    const credential = button("Set credential", async () => {
+      if (await setCredential(ns, provider)) reload();
+    });
+    const edit = button("Edit", async () => {
+      if (await editProvider(ns, provider)) reload();
+    });
+    const remove = button("Delete", async () => {
+      const ok = await confirmAction({
+        title: `Delete provider ${provider.name}?`,
+        body: h("p", null, "Its models and credential are removed. Workers calling them start failing."),
+        action: "Delete",
+      });
+      if (!ok) return;
+      await busy(remove, "Deleting…", async () => {
+        try {
+          await api(`${aiPath(ns)}/providers/${enc(provider.name)}`, { method: "DELETE" });
+          reload();
+        } catch (err) {
+          showError(status, err);
+        }
+      });
+    });
+    return h("tr", null,
+      h("th", { scope: "row", className: "mono" }, provider.name),
+      cell(provider.kind),
+      countCell(Object.keys(provider.models ?? {}).length),
+      cell(provider.credentialConfigured ? "set" : "not set", provider.credentialConfigured ? "" : "faint"),
+      cell(provider.revision?.slice(0, 8) ?? "", "mono muted"),
+      actionsCell(credential, edit, remove));
+  });
+  fill(slot, tableBlock({
+    title: "Providers",
+    columns: [{ label: "Provider" }, { label: "Kind" }, { label: "Models", num: true }, { label: "Credential" }, { label: "Revision" }, {}],
+    rows,
+    empty: "No providers",
+    action: create,
+    status,
+  }));
+}
+
+function editProvider(ns, provider) {
+  const name = input({
+    required: true,
+    value: provider?.name ?? "",
+    readOnly: Boolean(provider),
+    "aria-label": "Name",
+    className: "input mono",
+  });
+  const config = h("textarea", { className: "input", rows: 14, spellcheck: false, "aria-label": "Provider JSON" });
+  config.value = JSON.stringify(provider ? { kind: provider.kind, models: provider.models } : PROVIDER_TEMPLATE, null, 2);
+  return openDialog({
+    title: provider ? `Edit provider ${provider.name}` : `New AI provider in ${ns}`,
+    content: [
+      field("Name", name),
+      field("Provider", config),
+      provider ? h("p", { className: "muted" }, "Changing the kind clears the credential.") : null,
+    ],
+    submit: provider ? "Save" : "Create",
+    busyLabel: "Saving…",
+    onSubmit: async () => {
+      let body;
+      try {
+        body = JSON.parse(config.value);
+      } catch {
+        throw new Error("Provider must be valid JSON");
+      }
+      await api(`${aiPath(ns)}/providers/${enc(name.value.trim())}`, { method: "PUT", body });
+      return true;
+    },
+  });
+}
+
+function setCredential(ns, provider) {
+  const credential = h("input", { className: "input", type: "password", required: true, autocomplete: "off", "aria-label": "Credential" });
+  return openDialog({
+    title: `Credential for ${provider.name}`,
+    content: [
+      field("Credential", credential),
+      provider.credentialConfigured ? h("p", { className: "muted" }, "Replaces the stored credential.") : null,
+    ],
+    submit: "Save",
+    busyLabel: "Saving…",
+    onSubmit: async () => {
+      await api(`${aiPath(ns)}/providers/${enc(provider.name)}/credential`, {
+        method: "PUT",
+        body: { revision: provider.revision, credential: credential.value },
+      });
+      return true;
+    },
+  });
+}
+
+async function renderModels({ ns, slot, renderId }) {
+  let models;
+  try {
+    ({ models } = await api(`${aiPath(ns)}/models`));
+  } catch (err) {
+    if (isCurrent(renderId)) fill(slot, block("Models", errorLine(err)));
+    return;
+  }
+  if (!isCurrent(renderId)) return;
+  fill(slot, tableBlock({
+    title: "Models",
+    columns: [{ label: "Model" }, { label: "Upstream" }, { label: "Protocol" }, { label: "Transports" }, { label: "Input" }],
+    rows: models.map((model) => h("tr", null,
+      h("th", { scope: "row", className: "mono" }, model.id),
+      cell(model.upstreamModel, "mono"),
+      cell(model.protocol),
+      cell((model.transports ?? []).join(", ")),
+      cell((model.inputModalities ?? []).join(", ")))),
+    empty: "No models",
+  }));
+}
+</script>
