@@ -5,9 +5,13 @@
 
 const nsPath = (ns) => `/ns/${enc(ns)}`;
 const workerPath = (ns, name) => `${nsPath(ns)}/worker/${enc(name)}`;
-const workerHash = (ns, name) => `#/ns/${enc(ns)}/workers/${enc(name)}`;
+const versionPath = (ns, name, version) => `${workerPath(ns, name)}/versions/${enc(version)}`;
+const workerHash = (ns, name, section) =>
+  `${nsHash(ns, "workers")}/${enc(name)}${section ? `/${section}` : ""}`;
+const DO_COUNT_HELP = "Best-effort: the object registry can miss objects that exist in storage";
 
-VIEWS.workers = (route) => (route.rest[0] ? renderWorker(route, route.rest[0]) : renderWorkerList(route));
+VIEWS.workers = (route) =>
+  (route.rest[0] ? renderWorker(route, route.rest[0], route.rest[1]) : renderWorkerList(route));
 
 async function renderWorkerList({ ns, view, renderId }) {
   const body = h("div", null, loading());
@@ -35,24 +39,35 @@ async function renderWorkerList({ ns, view, renderId }) {
   }));
 }
 
-// Sections of the worker page, top to bottom. Each renders into its own
-// block and reloads only itself.
-const WORKER_SECTIONS = [renderVersions, renderWorkerSecrets];
+// Sections of the worker page, top to bottom, keyed by the id that
+// `#/ns/<ns>/workers/<name>/<id>` scrolls to. Each renders into its own block
+// and reloads only itself, except that a version change reloads the page.
+const WORKER_SECTIONS = [
+  ["versions", renderVersions],
+  ["config", renderConfig],
+  ["secrets", renderWorkerSecrets],
+  ["durable-objects", renderWorkerDurableObjects],
+];
 
-function renderWorker({ ns, view, renderId }, name) {
+function renderWorker(route, name, focus) {
+  const { ns, view, renderId } = route;
+  const reloadPage = () => renderWorker(route, name);
   const remove = button("Delete worker", () => deleteWorker(ns, name, remove));
-  fill(view, 
-    pageHead([["Workers", `#/ns/${enc(ns)}/workers`], h("span", { className: "mono" }, name)],
-      linkButton("Tail logs", `#/ns/${enc(ns)}/logs/${enc(name)}`),
+  fill(view,
+    pageHead([["Workers", nsHash(ns, "workers")], h("span", { className: "mono" }, name)],
+      linkButton("Tail logs", `${nsHash(ns, "logs")}/${enc(name)}`),
       remove),
-    ...WORKER_SECTIONS.map((section) => {
-      const slot = h("div");
-      section({ ns, name, slot, renderId });
+    ...WORKER_SECTIONS.map(([id, section]) => {
+      const slot = h("div", { "data-section": id });
+      const rendered = section({ ns, name, slot, renderId, reloadPage });
+      if (id === focus) {
+        rendered.then(() => { if (isCurrent(renderId) && slot.firstChild) slot.scrollIntoView(); });
+      }
       return slot;
     }));
 }
 
-async function renderVersions({ ns, name, slot, renderId }) {
+async function renderVersions({ ns, name, slot, renderId, reloadPage }) {
   fill(slot, block("Versions", loading()));
   let versions;
   try {
@@ -63,7 +78,6 @@ async function renderVersions({ ns, name, slot, renderId }) {
   }
   if (!isCurrent(renderId)) return;
   const status = h("div", { className: "status" });
-  const reload = () => renderVersions({ ns, name, slot, renderId });
   const active = versions.find((v) => v.active)?.version ?? null;
 
   const rows = versions.toReversed().map(({ version, active: isActive }) => {
@@ -77,7 +91,7 @@ async function renderVersions({ ns, name, slot, renderId }) {
       await busy(promote, "Promoting…", async () => {
         try {
           await api(`${workerPath(ns, name)}/promote`, { method: "POST", body: { version } });
-          await reload();
+          await reloadPage();
         } catch (err) {
           showError(status, err);
         }
@@ -92,8 +106,8 @@ async function renderVersions({ ns, name, slot, renderId }) {
       if (!ok) return;
       await busy(remove, "Deleting…", async () => {
         try {
-          await api(`${workerPath(ns, name)}/versions/${enc(version)}`, { method: "DELETE" });
-          await reload();
+          await api(versionPath(ns, name, version), { method: "DELETE" });
+          await reloadPage();
         } catch (err) {
           showError(status, err);
         }
@@ -111,6 +125,267 @@ async function renderVersions({ ns, name, slot, renderId }) {
     empty: "No versions",
     status,
   }));
+}
+
+// --- version config ----------------------------------------------------------
+
+// Key order is not part of a value, so differences compare sorted JSON.
+function stableJson(value) {
+  return JSON.stringify(value, (_key, v) => (v && typeof v === "object" && !Array.isArray(v)
+    ? Object.fromEntries(Object.entries(v).toSorted(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)))
+    : v));
+}
+
+const routeText = (route) => (typeof route?.host === "string" ? `${route.host}${route.slot ?? ""}` : stableJson(route));
+const cronText = (cron) => (cron.timezone && cron.timezone !== "UTC" ? `${cron.cron} (${cron.timezone})` : cron.cron);
+const valueText = (value) => (typeof value === "string" ? value : JSON.stringify(value));
+
+// Scalar and list fields of a version, as [label, mono, lines(config)].
+// No lines reads as "none".
+const CONFIG_FACTS = [
+  ["Main module", true, (c) => [c.mainModule]],
+  ["Compatibility date", true, (c) => (c.compatibilityDate ? [c.compatibilityDate] : [])],
+  ["Compatibility flags", true, (c) => c.compatibilityFlags.map(String)],
+  ["Session policy", false, (c) => [c.sessionPolicy]],
+  ["Routes", true, (c) => c.routes.map(routeText)],
+  ["workers.dev", false, (c) => [c.workersDev ? "on" : "off"]],
+  ["Crons", true, (c) => c.crons.map(cronText)],
+  ["Assets", false, (c) => (c.assets
+    ? [`${c.assets.fileCount} ${c.assets.fileCount === 1 ? "file" : "files"} · ${formatBytes(c.assets.totalBytes)} (${c.assets.totalBytes} bytes)`]
+    : [])],
+];
+
+function bindingTarget(ns, name, spec) {
+  const link = (text, href) => h("a", { className: "link", href }, text);
+  const muted = (text) => h("span", { className: "muted" }, text);
+  switch (spec?.type) {
+    case "kv":
+      return link(spec.id, kvHash(ns, spec.id));
+    case "queue":
+      return [link(spec.id, nsHash(ns, "queues")),
+        spec.deliveryDelaySeconds ? muted(` · ${spec.deliveryDelaySeconds} s delay`) : null];
+    case "d1":
+      return link(spec.databaseName ?? spec.databaseId, d1Hash(ns, spec.databaseName ?? spec.databaseId));
+    case "r2":
+      return link(spec.bucketName, r2Hash(ns, spec.bucketName));
+    case "do":
+      return link(spec.className, workerHash(ns, name, "durable-objects"));
+    case "service":
+      return [link(spec.ns && spec.ns !== ns ? `${spec.ns}/${spec.service}` : spec.service, workerHash(spec.ns ?? ns, spec.service)),
+        muted(` ${spec.version}${spec.entrypoint ? ` · ${spec.entrypoint}` : ""}`)];
+    default: {
+      const { type, ...rest } = spec ?? {};
+      return Object.keys(rest).length ? muted(stableJson(rest)) : null;
+    }
+  }
+}
+
+// Keyed list fields of a version, each shown as its own table. `entries`
+// yields [key, value] pairs; differences are found per key.
+const CONFIG_TABLES = [
+  {
+    title: "Bindings",
+    columns: ["Binding", "Type", "Target"],
+    entries: (c) => Object.entries(c.bindings),
+    cells: (ns, name, binding, spec) => [binding, cell(spec?.type ?? ""), cell(bindingTarget(ns, name, spec), "mono")],
+  },
+  {
+    title: "Vars",
+    columns: ["Name", "Value"],
+    entries: (c) => Object.entries(c.vars),
+    cells: (_ns, _name, key, value) => [key, cell(valueText(value), "mono wrap")],
+  },
+  {
+    title: "Queue consumers",
+    columns: ["Queue", "Batch size", "Batch timeout", "Retries", "Retry delay", "Dead letter"],
+    entries: (c) => c.queueConsumers.map((q) => [q.queue, q]),
+    cells: (ns, _name, queue, q) => [
+      h("a", { className: "link", href: nsHash(ns, "queues") }, queue),
+      cell(q.maxBatchSize, "num"),
+      cell(`${q.maxBatchTimeoutMs} ms`, "num"),
+      cell(q.maxRetries, "num"),
+      cell(q.retryDelaySeconds === undefined ? "" : `${q.retryDelaySeconds} s`, "num"),
+      cell(q.deadLetterQueue ?? "", "mono"),
+    ],
+  },
+  {
+    title: "Exports",
+    columns: ["Entrypoint", "As", "Allowed callers", "Required caller secrets"],
+    entries: (c) => c.exports.map((e) => [`${e.entrypoint}\n${e.as ?? ""}`, e]),
+    cells: (_ns, _name, _key, e) => [
+      e.entrypoint,
+      cell(e.as ?? "", "mono"),
+      cell((e.allowedCallers ?? []).join(", "), "mono wrap"),
+      cell((e.requiredCallerSecrets ?? []).join(", "), "mono wrap"),
+    ],
+  },
+  {
+    title: "Workflows",
+    columns: ["Workflow", "Class", "Binding"],
+    entries: (c) => c.workflows.map((w) => [w.name, w]),
+    cells: (_ns, _name, workflow, w) => [workflow, cell(w.className ?? "", "mono"), cell(w.binding ?? "", "mono")],
+  },
+  {
+    title: "Modules",
+    columns: ["Module", "Type"],
+    entries: (c) => Object.entries(c.modules),
+    cells: (_ns, _name, module, type) => [module, cell(type)],
+  },
+];
+
+async function renderConfig({ ns, name, slot, renderId }) {
+  fill(slot, block("Config", loading()));
+  let versions;
+  try {
+    ({ versions } = await api(`${workerPath(ns, name)}/versions`));
+  } catch (err) {
+    if (isCurrent(renderId)) fill(slot, block("Config", errorLine(err)));
+    return;
+  }
+  if (!isCurrent(renderId)) return;
+  if (versions.length === 0) {
+    fill(slot, block("Config", h("p", { className: "muted" }, "No versions")));
+    return;
+  }
+  const active = versions.find((v) => v.active)?.version ?? null;
+  const newestFirst = versions.toReversed();
+  const picker = h("select", { className: "input", "aria-label": "Version" },
+    newestFirst.map(({ version, active: isActive }) => h("option", { value: version }, isActive ? `${version} · active` : version)));
+  picker.value = active ?? newestFirst[0].version;
+  const summary = h("span", { className: "muted", role: "status" });
+  const head = h("div", { className: "block-head" }, h("h2", null, "Config"), h("div", { className: "toolbar" }, summary, picker));
+
+  const reads = new Map();
+  const read = (version) => {
+    if (!reads.has(version)) {
+      reads.set(version, api(versionPath(ns, name, version)).catch((err) => {
+        reads.delete(version);
+        throw err;
+      }));
+    }
+    return reads.get(version);
+  };
+
+  const show = async () => {
+    const version = picker.value;
+    summary.textContent = "Loading…";
+    try {
+      const [config, base] = await Promise.all([read(version), active && version !== active ? read(active) : null]);
+      if (!isCurrent(renderId) || picker.value !== version) return;
+      fill(slot, configBlocks({ ns, name, config, base, head, summary }));
+    } catch (err) {
+      if (!isCurrent(renderId) || picker.value !== version) return;
+      summary.textContent = "";
+      fill(slot, h("section", { className: "paper block", "aria-label": "Config" }, head,
+        h("div", { className: "block-body" }, errorLine(err))));
+    }
+  };
+  picker.addEventListener("change", show);
+  await show();
+}
+
+// The selected version's config. With `base` (the active version's config),
+// fields and rows that differ are bold, rows only the active version has are
+// struck through, and the summary counts both: what a promote would change.
+function configBlocks({ ns, name, config, base, head, summary }) {
+  let differences = 0;
+  const lineList = (lines, mono) => (lines.length
+    ? lines.map((line) => h("div", { className: mono ? "mono" : "" }, line))
+    : h("span", { className: "faint" }, "none"));
+
+  const dl = h("dl", { className: "facts" }, CONFIG_FACTS.flatMap(([label, mono, linesOf]) => {
+    const lines = linesOf(config);
+    const baseLines = base ? linesOf(base) : null;
+    const differs = baseLines !== null && stableJson(lines) !== stableJson(baseLines);
+    if (differs) differences += 1;
+    return [
+      h("dt", null, label),
+      h("dd", {
+        className: differs ? "changed" : "",
+        title: differs ? `${base.version}: ${baseLines.join(", ") || "none"}` : undefined,
+      }, lineList(lines, mono)),
+    ];
+  }));
+
+  const tables = CONFIG_TABLES.map(({ title, columns, entries, cells }) => {
+    const own = entries(config);
+    const baseEntries = base ? new Map(entries(base).map(([key, value]) => [key, stableJson(value)])) : null;
+    const row = ([key, value], state, tip) => {
+      const [first, ...rest] = cells(ns, name, key, value);
+      return h("tr", { className: state, title: tip },
+        h("th", { scope: "row", className: "mono" }, first), rest);
+    };
+    const rows = own.map((entry) => {
+      if (!baseEntries) return row(entry);
+      const before = baseEntries.get(entry[0]);
+      if (before === stableJson(entry[1])) return row(entry);
+      differences += 1;
+      return row(entry, "changed", before === undefined ? `Not in ${base.version}` : `Differs from ${base.version}`);
+    });
+    if (base) {
+      const keys = new Set(own.map(([key]) => key));
+      for (const entry of entries(base)) {
+        if (keys.has(entry[0])) continue;
+        differences += 1;
+        rows.push(row(entry, "removed", `Only in ${base.version}`));
+      }
+    }
+    return rows.length ? tableBlock({ title, columns: columns.map((label) => ({ label })), rows }) : null;
+  });
+
+  summary.textContent = !base ? ""
+    : differences === 0 ? `Same as ${base.version}`
+      : `${differences} ${differences === 1 ? "difference" : "differences"} from ${base.version}`;
+  summary.title = base && differences ? `Bold differs from ${base.version}; struck-through rows exist only in ${base.version}` : "";
+  return [
+    h("section", { className: "paper block", "aria-label": "Config" }, head, h("div", { className: "block-body" }, dl)),
+    ...tables,
+  ];
+}
+
+// --- worker Durable Objects ----------------------------------------------------
+
+async function renderWorkerDurableObjects({ ns, name, slot, renderId }) {
+  const path = `${workerPath(ns, name)}/durable-objects`;
+  let first;
+  try {
+    first = await api(path);
+  } catch (err) {
+    if (isCurrent(renderId)) fill(slot, block("Durable Objects", errorLine(err)));
+    return;
+  }
+  if (!isCurrent(renderId)) return;
+  if (first.classes.length === 0) {
+    fill(slot);
+    return;
+  }
+  let pending = first;
+  fill(slot,
+    block("Durable Objects", facts([
+      ["Storage", h("span", { className: "mono" }, first.storageId ?? "none")],
+      ["Classes", first.classes.map((c) =>
+        h("div", { className: "mono" }, c.className, h("span", { className: "muted" }, ` ${c.binding}`)))],
+      ["Objects", h("span", { title: DO_COUNT_HELP }, first.objectCount)],
+    ])),
+    pagedTable({
+      title: "Objects",
+      columns: [{ label: "Class" }, { label: "Object" }, { label: "Shard", num: true }],
+      empty: "No objects recorded",
+      renderId,
+      // The section's own read is the first page.
+      fetchPage: (cursor) => {
+        if (!cursor && pending) {
+          const page = pending;
+          pending = null;
+          return Promise.resolve(page);
+        }
+        return api(`${path}?cursor=${enc(cursor)}`);
+      },
+      rowsFor: (page) => page.objects.map((object) => h("tr", null,
+        h("td", { className: "mono" }, object.className),
+        h("th", { scope: "row", className: "mono wrap" }, object.objectName),
+        cell(object.shard, "num"))),
+    }));
 }
 
 // Worker-level and namespace-level secrets share one block shape. A worker
@@ -221,7 +496,7 @@ async function deleteWorker(ns, name, btn) {
       return true;
     },
   });
-  if (deleted) location.hash = `#/ns/${enc(ns)}/workers`;
+  if (deleted) location.hash = nsHash(ns, "workers");
 }
 
 // --- namespace secrets and hosts --------------------------------------------

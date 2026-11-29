@@ -9,21 +9,18 @@ const TOKEN_KEY = "wdl-admin-token";
 const state = { token: readToken(), whoami: null, tail: null, namespaces: null, renderId: 0 };
 const VIEWS = {};
 
-// Sidebar order of the per-namespace sections. A view script registers
-// VIEWS[id] for each.
+// Sidebar order of the per-namespace sections, in visually separated
+// groups. A view script registers VIEWS[id] for each.
 const NS_SECTIONS = [
-  ["workers", "Workers"],
-  ["d1", "D1"],
-  ["r2", "R2"],
-  ["workflows", "Workflows"],
-  ["ai", "AI"],
-  ["secrets", "Secrets"],
-  ["hosts", "Hosts"],
-  ["logs", "Logs"],
+  [["overview", "Overview"], ["workers", "Workers"]],
+  [["d1", "D1"], ["r2", "R2"], ["kv", "KV"], ["durable-objects", "Durable Objects"], ["queues", "Queues"]],
+  [["cron", "Cron"], ["workflows", "Workflows"], ["ai", "AI"]],
+  [["secrets", "Secrets"], ["hosts", "Hosts"], ["logs", "Logs"]],
 ];
 
 const $ = (id) => document.getElementById(id);
 const enc = encodeURIComponent;
+const nsHash = (ns, section = "overview") => `#/ns/${enc(ns)}/${section}`;
 
 function readToken() {
   try { return sessionStorage.getItem(TOKEN_KEY); } catch { return null; }
@@ -102,6 +99,36 @@ async function api(path, options) {
   return response.json().catch(() => null);
 }
 
+// Reads assembled from every active bundle fail with active_bundles_changed
+// when a route moves mid-read; a second read sees the settled state.
+async function apiActiveBundles(path) {
+  try {
+    return await api(path);
+  } catch (err) {
+    if (err instanceof ApiError && err.code === "active_bundles_changed") return api(path);
+    throw err;
+  }
+}
+
+// Runs fn over items with at most `limit` calls in flight, and settles like
+// Promise.allSettled in item order.
+async function mapLimit(items, limit, fn) {
+  const results = new Array(items.length);
+  let next = 0;
+  const worker = async () => {
+    while (next < items.length) {
+      const index = next++;
+      try {
+        results[index] = { status: "fulfilled", value: await fn(items[index]) };
+      } catch (reason) {
+        results[index] = { status: "rejected", reason };
+      }
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, worker));
+  return results;
+}
+
 // --- small building blocks -------------------------------------------------
 
 function errorLine(err) {
@@ -162,6 +189,19 @@ function field(label, control) {
 function facts(entries) {
   return h("dl", { className: "facts" },
     entries.filter(Boolean).flatMap(([term, value]) => [h("dt", null, term), h("dd", null, value)]));
+}
+
+// The token travels in a header, so a plain link cannot download; the bytes
+// are fetched first and handed to the browser through a short-lived object URL.
+function saveBlob(blob, name) {
+  const url = URL.createObjectURL(blob);
+  const link = h("a", { href: url, download: name, hidden: true });
+  document.body.append(link);
+  link.click();
+  link.remove();
+  // Revoking right after click() can cancel the download before the browser
+  // has read the blob.
+  setTimeout(() => URL.revokeObjectURL(url), 40_000);
 }
 
 function jsonBlock(value) {
@@ -335,7 +375,7 @@ function namespaceSwitcher(ns) {
   });
   const go = () => {
     const next = box.value.trim();
-    if (next && next !== ns) location.hash = `#/ns/${enc(next)}/workers`;
+    if (next && next !== ns) location.hash = nsHash(next);
   };
   box.addEventListener("change", go);
   box.addEventListener("keydown", (event) => { if (event.key === "Enter") go(); });
@@ -351,8 +391,9 @@ function renderSidebar(route) {
     h("a", { className: "wordmark", href: "#/" }, "WDL"),
     global.length ? h("nav", { className: "side-nav", "aria-label": "Platform" }, global) : null,
     principal()?.ns ? null : namespaceSwitcher(route.ns),
-    ns ? h("nav", { className: "side-nav", "aria-label": `Namespace ${ns}` },
-      NS_SECTIONS.map(([id, label]) => navLink(label, `#/ns/${enc(ns)}/${id}`, route.ns === ns && route.section === id)))
+    ns ? h("nav", { className: "side-nav side-groups", "aria-label": `Namespace ${ns}` },
+      NS_SECTIONS.map((group) => h("div", { className: "side-nav" },
+        group.map(([id, label]) => navLink(label, nsHash(ns, id), route.ns === ns && route.section === id)))))
       : null);
 }
 
@@ -446,7 +487,7 @@ function parseRoute() {
     .map((part) => { try { return decodeURIComponent(part); } catch { return part; } });
   if (parts[0] === "tokens") return { page: "tokens" };
   if (parts[0] === "ns" && parts[1]) {
-    return { page: "ns", ns: parts[1], section: parts[2] || "workers", rest: parts.slice(3) };
+    return { page: "ns", ns: parts[1], section: parts[2] || "overview", rest: parts.slice(3) };
   }
   return { page: "namespaces" };
 }
@@ -475,7 +516,7 @@ async function route() {
   }
   const current = parseRoute();
   if (current.page === "namespaces" && !isCrossNamespace() && principal()?.ns) {
-    location.replace(`#/ns/${enc(principal().ns)}/workers`);
+    location.replace(nsHash(principal().ns));
     return;
   }
   $("signin").hidden = true;

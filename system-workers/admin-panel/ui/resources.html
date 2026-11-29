@@ -1,0 +1,397 @@
+<script nonce="__CSP_NONCE__">
+"use strict";
+
+// The namespace overview, KV, queues, Durable Objects, and cron triggers.
+
+const kvPath = (ns) => `${nsPath(ns)}/kv`;
+const kvHash = (ns, id, key) =>
+  `${nsHash(ns, "kv")}${id === undefined ? "" : `/${enc(id)}`}${key === undefined ? "" : `/${enc(key)}`}`;
+// Per-worker reads (version configs, Durable Object views) in flight at once.
+const WORKER_READS = 6;
+
+// The active version's config of every active worker. A failed read is kept
+// as `error` so a view can name the worker it is missing.
+async function activeConfigs(ns, workers) {
+  const active = workers.filter((w) => w.activeVersion);
+  const results = await mapLimit(active, WORKER_READS, (w) => api(versionPath(ns, w.name, w.activeVersion)));
+  return active.map((w, index) => ({
+    worker: w.name,
+    version: w.activeVersion,
+    config: results[index].value ?? null,
+    error: results[index].reason ?? null,
+  }));
+}
+
+// One error line per worker whose read failed, for a table block's status slot.
+function workerFailures(failures) {
+  if (failures.length === 0) return null;
+  return h("div", { className: "status" }, failures.map(({ worker, error }) =>
+    h("p", { className: "error", role: "alert" },
+      error instanceof ApiError ? h("span", { className: "code" }, error.code) : null,
+      `${worker}: ${error?.message ?? String(error)}`)));
+}
+
+function workerLink(ns, worker, section) {
+  return h("a", { className: "link", href: workerHash(ns, worker, section) }, worker);
+}
+
+// --- overview --------------------------------------------------------------------
+
+// Counts every page of a cursor-paged list, up to maxPages; `more` is set when
+// the cap stopped it.
+async function countPages(path, field, maxPages = 20) {
+  let count = 0;
+  let cursor = null;
+  for (let page = 0; page < maxPages; page += 1) {
+    const body = await api(withCursor(path, cursor));
+    count += body[field].length;
+    cursor = body.cursor || null;
+    if (!cursor) return { value: count };
+  }
+  return { value: `${count}+` };
+}
+
+VIEWS.overview = async function renderOverview({ ns, view, renderId }) {
+  const body = h("div", null, loading());
+  const refresh = button("Refresh", () => busy(refresh, "Refreshing…", load));
+  fill(view, pageHead([h("span", { className: "mono" }, ns)], refresh), body);
+
+  async function load() {
+    const workers = api(`${nsPath(ns)}/workers`).then((r) => r.workers);
+    // Durable Object classes and crons live only in version configs, so they
+    // are unavailable unless every active worker's config could be read.
+    const configs = workers.then((list) => activeConfigs(ns, list)).then((entries) => {
+      const failed = entries.find((entry) => entry.error);
+      if (failed) throw failed.error;
+      return entries.map((entry) => entry.config);
+    });
+    const sum = (list, count) => ({ value: list.reduce((total, item) => total + count(item), 0) });
+    const families = [
+      ["workers", "Workers", workers.then((list) =>
+        ({ value: list.length, note: `${list.filter((w) => w.activeVersion).length} active` }))],
+      ["d1", "D1 databases", api(d1Path(ns)).then((r) => ({ value: r.databases.length }))],
+      ["r2", "R2 buckets", countPages(r2Path(ns), "buckets")],
+      ["kv", "KV namespaces", apiActiveBundles(kvPath(ns)).then((r) => ({ value: r.kvNamespaces.length }))],
+      ["durable-objects", "DO classes", configs.then((list) => sum(list, (c) =>
+        new Set(Object.values(c.bindings).filter((b) => b?.type === "do").map((b) => b.className)).size))],
+      ["queues", "Queues", apiActiveBundles(`${nsPath(ns)}/queues`).then((r) => ({ value: r.queues.length }))],
+      ["cron", "Cron triggers", configs.then((list) => sum(list, (c) => c.crons.length))],
+      ["workflows", "Workflows", countPages(workflowsPath(ns), "workflows")],
+      ["ai", "AI providers", api(`${aiPath(ns)}/providers`).then((r) => ({ value: r.providers.length }))],
+      ["secrets", "Secrets", api(`${nsPath(ns)}/secrets`).then((r) => ({ value: r.keys.length }))],
+      ["hosts", "Hosts", api(`${nsPath(ns)}/hosts`).then((r) => ({ value: r.hosts.length }))],
+    ];
+    const results = await Promise.allSettled(families.map(([, , count]) => count));
+    if (!isCurrent(renderId)) return;
+    fill(body, h("section", { className: "paper block", "aria-label": "Resources" },
+      h("div", { className: "block-body" },
+        h("div", { className: "stat-row" }, families.map(([id, label], index) =>
+          overviewStat(label, nsHash(ns, id), results[index]))))));
+  }
+  await load();
+};
+
+// A failed count keeps the stat's shape with a faint dash; its tooltip names
+// the error.
+function overviewStat(label, href, result) {
+  const ok = result.status === "fulfilled";
+  const error = result.reason;
+  return h("a", { className: "stat", href },
+    h("p", { className: "stat-label" }, h("span", null, label)),
+    h("p", {
+      className: ok ? "stat-value" : "stat-value stat-value-none",
+      title: ok ? undefined : [error?.code, error?.message ?? String(error)].filter(Boolean).join(": "),
+    }, ok ? result.value.value : "-"),
+    ok && result.value.note ? h("p", { className: "stat-note" }, result.value.note) : null);
+}
+
+// --- KV ----------------------------------------------------------------------------
+
+VIEWS.kv = (route) => {
+  const [id, ...key] = route.rest;
+  if (key.length) return renderKvValue(route, id, key.join("/"));
+  if (id) return renderKvKeys(route, id);
+  return renderKvNamespaces(route);
+};
+
+async function renderKvNamespaces({ ns, view, renderId }) {
+  const body = h("div", null, loading());
+  fill(view, pageHead(["KV"], button("Refresh", () => renderKvNamespaces({ ns, view, renderId }))), body);
+  let kvNamespaces;
+  try {
+    ({ kvNamespaces } = await apiActiveBundles(kvPath(ns)));
+  } catch (err) {
+    if (isCurrent(renderId)) showError(body, err);
+    return;
+  }
+  if (!isCurrent(renderId)) return;
+  fill(body, tableBlock({
+    label: "KV namespaces",
+    columns: [{ label: "ID" }, { label: "Bound by" }],
+    rows: kvNamespaces.map((kv) => h("tr", null,
+      h("th", { scope: "row", className: "mono" }, h("a", { className: "link", href: kvHash(ns, kv.id) }, kv.id)),
+      h("td", { className: "wrap" }, kv.bindings.flatMap((ref, index) => [
+        index ? ", " : null,
+        workerLink(ns, ref.worker),
+        h("span", { className: "muted mono" }, ` ${ref.binding}`),
+      ])))),
+    empty: "No KV namespaces",
+  }));
+}
+
+// Remembered per tab, so coming back from a value keeps the filter.
+const kvPrefixes = new Map();
+
+function renderKvKeys({ ns, view, renderId }, id) {
+  const memo = `${ns}\n${id}`;
+  const prefix = input({
+    type: "search",
+    value: kvPrefixes.get(memo) ?? "",
+    placeholder: "Prefix",
+    "aria-label": "Key prefix",
+    className: "input mono",
+  });
+  const slot = h("div");
+  const list = () => {
+    const wanted = prefix.value;
+    kvPrefixes.set(memo, wanted);
+    fill(slot, pagedTable({
+      label: "Keys",
+      columns: [{ label: "Key" }],
+      empty: wanted ? "No keys with this prefix" : "No keys",
+      renderId,
+      fetchPage: (cursor) => {
+        const query = new URLSearchParams();
+        if (wanted) query.set("prefix", wanted);
+        if (cursor) query.set("cursor", cursor);
+        const search = query.toString();
+        return api(`${kvPath(ns)}/${enc(id)}/keys${search ? `?${search}` : ""}`);
+      },
+      rowsFor: (page) => page.keys.map((key) => h("tr", null,
+        h("th", { scope: "row", className: "mono wrap" }, h("a", { className: "link", href: kvHash(ns, id, key.name) }, key.name)))),
+    }));
+  };
+  prefix.addEventListener("change", list);
+  fill(view, pageHead([["KV", kvHash(ns)], h("span", { className: "mono" }, id)], prefix, button("Refresh", list)), slot);
+  list();
+}
+
+const KV_TEXT_PREVIEW = 256 * 1024;
+const KV_HEX_PREVIEW = 4096;
+
+function hexDump(bytes) {
+  const lines = [];
+  for (let offset = 0; offset < bytes.length; offset += 16) {
+    const row = [...bytes.subarray(offset, offset + 16)];
+    const hex = row.map((b) => b.toString(16).padStart(2, "0")).join(" ");
+    const ascii = row.map((b) => (b >= 0x20 && b < 0x7f ? String.fromCharCode(b) : ".")).join("");
+    lines.push(`${offset.toString(16).padStart(8, "0")}  ${hex.padEnd(47)}  ${ascii}`);
+  }
+  return lines.join("\n");
+}
+
+// UTF-8 text (pretty-printed when it parses as JSON), else a hex dump.
+function kvValueView(bytes) {
+  if (bytes.length === 0) return { kind: "Empty", node: null };
+  let text = null;
+  try {
+    text = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+  } catch { /* not UTF-8 */ }
+  const preview = (content, truncated, className) => [
+    h("pre", { className }, content),
+    truncated ? h("p", { className: "muted" }, "Truncated; download for the rest") : null,
+  ];
+  if (text === null) {
+    return {
+      kind: "Binary",
+      node: preview(hexDump(bytes.subarray(0, KV_HEX_PREVIEW)), bytes.length > KV_HEX_PREVIEW, "json nowrap"),
+    };
+  }
+  let pretty = null;
+  try {
+    pretty = JSON.stringify(JSON.parse(text), null, 2);
+  } catch { /* plain text */ }
+  const shown = pretty ?? text;
+  return {
+    kind: pretty === null ? "Text" : "JSON",
+    node: preview(shown.slice(0, KV_TEXT_PREVIEW), shown.length > KV_TEXT_PREVIEW, "json"),
+  };
+}
+
+function kvMetadata(raw) {
+  if (raw === null) return h("span", { className: "faint" }, "none");
+  try {
+    return jsonBlock(JSON.parse(raw));
+  } catch {
+    return h("span", { className: "mono" }, raw);
+  }
+}
+
+async function renderKvValue({ ns, view, renderId }, id, key) {
+  const download = button("Download");
+  download.hidden = true;
+  const body = h("div", null, loading());
+  fill(view, pageHead([["KV", kvHash(ns)], [id, kvHash(ns, id)], h("span", { className: "mono" }, key)], download), body);
+  let bytes;
+  let metadata;
+  try {
+    const response = await apiFetch(`${kvPath(ns)}/${enc(id)}/value?key=${enc(key)}`, { accept: "*/*" });
+    if (!response.ok) throw await errorFrom(response);
+    metadata = response.headers.get("x-wdl-kv-metadata");
+    bytes = new Uint8Array(await response.arrayBuffer());
+  } catch (err) {
+    if (isCurrent(renderId)) showError(body, err);
+    return;
+  }
+  if (!isCurrent(renderId)) return;
+  download.hidden = false;
+  download.addEventListener("click", () =>
+    saveBlob(new Blob([bytes]), key.split("/").filter(Boolean).pop() || "value"));
+  const { kind, node } = kvValueView(bytes);
+  fill(body,
+    block(null, facts([
+      ["Size", h("span", { title: `${bytes.length} bytes` }, formatBytes(bytes.length))],
+      ["Content", kind],
+      ["Metadata", kvMetadata(metadata)],
+    ])),
+    node ? block("Value", node) : null);
+}
+
+// --- queues ------------------------------------------------------------------------
+
+VIEWS.queues = async function renderQueues({ ns, view, renderId }) {
+  const body = h("div", null, loading());
+  const refresh = button("Refresh", () => busy(refresh, "Refreshing…", load));
+  fill(view, pageHead(["Queues"], refresh), body);
+
+  async function load() {
+    let queues;
+    try {
+      ({ queues } = await apiActiveBundles(`${nsPath(ns)}/queues`));
+    } catch (err) {
+      if (isCurrent(renderId)) showError(body, err);
+      return;
+    }
+    if (!isCurrent(renderId)) return;
+    fill(body, queues.length
+      ? queues.map((queue) => queueBlock(ns, queue))
+      : h("section", { className: "paper block" }, h("div", { className: "empty" }, "No queues")));
+  }
+  await load();
+};
+
+const QUEUE_COUNTS = [
+  ["messages", "Messages", "Main stream length"],
+  ["delayed", "Delayed", "Waiting for their delivery delay"],
+  ["deadLetter", "Dead letter", "Dead-letter stream named after this queue"],
+  ["orphaned", "Orphaned", "Messages whose consumer disappeared"],
+];
+
+function queueBlock(ns, queue) {
+  const ref = (worker, detail) => h("div", null, workerLink(ns, worker), h("span", { className: "muted" }, ` ${detail}`));
+  const none = () => h("span", { className: "faint" }, "none");
+  return h("section", { className: "paper block", "aria-label": `Queue ${queue.name}` },
+    h("div", { className: "block-head" }, h("h2", null, h("span", { className: "mono" }, queue.name))),
+    h("div", { className: "block-body" },
+      h("div", { className: "stat-row" }, QUEUE_COUNTS.map(([field, label, help]) => h("div", { className: "stat" },
+        h("p", { className: "stat-label", title: help }, label),
+        h("p", { className: "stat-value" }, queue[field])))),
+      facts([
+        ["Producers", queue.producers.length
+          ? queue.producers.map((p) => ref(p.worker, `${p.version} · ${p.binding}`))
+          : none()],
+        ["Consumers", queue.consumers.length
+          ? queue.consumers.map((c) => ref(c.worker, [
+            c.version,
+            `batch ${c.maxBatchSize}`,
+            `${c.maxBatchTimeoutMs} ms`,
+            `${c.maxRetries} ${c.maxRetries === 1 ? "retry" : "retries"}`,
+            c.retryDelaySeconds === undefined ? null : `${c.retryDelaySeconds} s retry delay`,
+            c.deadLetterQueue ? `dead letter ${c.deadLetterQueue}` : null,
+          ].filter(Boolean).join(" · ")))
+          : none()],
+      ]),
+      queue.groups.length ? h("div", { className: "table-scroll result", tabIndex: 0 },
+        h("table", { className: "data" },
+          h("thead", null, h("tr", null,
+            [["Group"], ["Consumers", true], ["Pending", true], ["Lag", true], ["Last delivered"]].map(([label, num]) =>
+              h("th", { scope: "col", className: num ? "num" : "" }, label)))),
+          h("tbody", null, queue.groups.map((group) => h("tr", null,
+            h("th", { scope: "row", className: "mono" }, group.name),
+            countCell(group.consumers),
+            countCell(group.pending),
+            group.lag === null
+              ? h("td", { className: "num null", title: "Redis cannot derive the lag" }, "-")
+              : countCell(group.lag),
+            cell(group.lastDeliveredId, "mono muted")))))) : null));
+}
+
+// --- Durable Objects ---------------------------------------------------------------
+
+VIEWS["durable-objects"] = async function renderDurableObjects({ ns, view, renderId }) {
+  const body = h("div", null, loading());
+  fill(view, pageHead(["Durable Objects"], button("Refresh", () => renderDurableObjects({ ns, view, renderId }))), body);
+  let workers;
+  try {
+    ({ workers } = await api(`${nsPath(ns)}/workers`));
+  } catch (err) {
+    if (isCurrent(renderId)) showError(body, err);
+    return;
+  }
+  if (!isCurrent(renderId)) return;
+  const active = workers.filter((w) => w.activeVersion);
+  // limit=1 keeps the object page small; only classes and the count are used.
+  const results = await mapLimit(active, WORKER_READS, (w) => api(`${workerPath(ns, w.name)}/durable-objects?limit=1`));
+  if (!isCurrent(renderId)) return;
+  const failures = [];
+  const rows = [];
+  active.forEach((w, index) => {
+    const { status, value, reason } = results[index];
+    if (status === "rejected") {
+      failures.push({ worker: w.name, error: reason });
+      return;
+    }
+    if (value.classes.length === 0) return;
+    rows.push(h("tr", null,
+      h("th", { scope: "row", className: "mono" }, workerLink(ns, w.name, "durable-objects")),
+      cell([...new Set(value.classes.map((c) => c.className))].join(", "), "mono wrap"),
+      h("td", { className: "num", title: DO_COUNT_HELP }, value.objectCount),
+      cell(value.storageId ?? "", "mono muted")));
+  });
+  fill(body, tableBlock({
+    label: "Durable Objects",
+    columns: [{ label: "Worker" }, { label: "Classes" }, { label: "Objects", num: true }, { label: "Storage" }],
+    rows,
+    empty: "No Durable Object classes",
+    status: workerFailures(failures),
+  }));
+};
+
+// --- cron --------------------------------------------------------------------------
+
+VIEWS.cron = async function renderCron({ ns, view, renderId }) {
+  const body = h("div", null, loading());
+  fill(view, pageHead(["Cron"], button("Refresh", () => renderCron({ ns, view, renderId }))), body);
+  let entries;
+  try {
+    const { workers } = await api(`${nsPath(ns)}/workers`);
+    entries = await activeConfigs(ns, workers);
+  } catch (err) {
+    if (isCurrent(renderId)) showError(body, err);
+    return;
+  }
+  if (!isCurrent(renderId)) return;
+  const rows = entries.flatMap(({ worker, version, config }) => (config?.crons ?? []).map((cron) => h("tr", null,
+    h("th", { scope: "row", className: "mono" }, workerLink(ns, worker)),
+    cell(cron.cron, "mono"),
+    cell(cron.timezone ?? "UTC"),
+    cell(version, "mono muted"))));
+  fill(body, tableBlock({
+    label: "Cron triggers",
+    columns: [{ label: "Worker" }, { label: "Schedule" }, { label: "Timezone" }, { label: "Version" }],
+    rows,
+    empty: "No cron triggers",
+    status: workerFailures(entries.filter((entry) => entry.error)),
+  }));
+};
+</script>
