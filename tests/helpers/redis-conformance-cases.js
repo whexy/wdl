@@ -21,6 +21,7 @@ import assert from "node:assert/strict";
  *   sIsMember: (key: string, member: string) => Promise<boolean>,
  *   sCard: (key: string) => Promise<number>,
  *   sCardMany: (keys: string[]) => Promise<number[]>,
+ *   sCardAndSScan: (key: string, cursor: string, count: number) => Promise<{ count: number, cursor: string, members: string[] }>,
  *   zAdd: (key: string, score: number, member: string) => Promise<unknown>,
  *   zRange: (key: string, start: number, stop: number) => Promise<string[]>,
  *   copy: (src: string, dst: string, opts?: { REPLACE?: boolean }) => Promise<number>,
@@ -149,6 +150,36 @@ export const redisConformanceCases = [
       assert.equal(await redis.sCard(members), 2);
       assert.equal(await redis.sCard(missing), 0);
       assert.deepEqual(await redis.sCardMany([members, missing]), [2, 0]);
+    },
+  },
+  {
+    id: "set-cardinality-scan",
+    name: "SCARD with SSCAN paging visits every member and ends at cursor 0",
+    /** @param {RedisConformanceAdapter} redis */
+    async run(redis) {
+      const members = redis.key("scan-set");
+      const missing = redis.key("scan-missing");
+      await redis.del(members, missing);
+      const expected = Array.from({ length: 40 }, (_, index) => `member-${index}`);
+      await redis.sAdd(members, expected);
+
+      const seen = new Set();
+      let cursor = "0";
+      let pages = 0;
+      do {
+        const page = await redis.sCardAndSScan(members, cursor, 7);
+        assert.equal(page.count, expected.length);
+        for (const member of page.members) seen.add(member);
+        cursor = page.cursor;
+        pages += 1;
+        assert.ok(pages <= 100, "SSCAN did not terminate");
+      } while (cursor !== "0");
+      assert.deepEqual([...seen].toSorted(), expected.toSorted());
+      assert.deepEqual(await redis.sCardAndSScan(missing, "0", 7), {
+        count: 0,
+        cursor: "0",
+        members: [],
+      });
     },
   },
   {

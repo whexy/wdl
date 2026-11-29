@@ -150,6 +150,15 @@ export class RedisCommandSurface {
     };
   }
 
+  /** @param {string} hashKey @param {string} field @param {string} stringKey */
+  async hGetAndGet(hashKey, field, stringKey) {
+    const [fieldReply, valueReply] = await this._execPipeline("HGET_GET_PIPELINE", [
+      ["HGET", hashKey, field],
+      ["GET", stringKey],
+    ]);
+    return { field: decodeBulk(fieldReply), value: decodeBulk(valueReply) };
+  }
+
   /**
    * @param {string} hashKey
    * @param {string} field
@@ -341,6 +350,20 @@ export class RedisCommandSurface {
     return {
       setCards: replies.slice(0, setKeys.length),
       hashLens: replies.slice(setKeys.length),
+    };
+  }
+
+  /** @param {string} key @param {string} cursor @param {number} count */
+  async sCardAndSScan(key, cursor, count) {
+    const [cardReply, scanReply] = await this._execPipeline("SCARD_SSCAN_PIPELINE", [
+      ["SCARD", key],
+      ["SSCAN", key, cursor, "COUNT", String(count)],
+    ]);
+    const [nextCursor, members] = /** @type {[Uint8Array, unknown[]]} */ (scanReply);
+    return {
+      count: /** @type {number} */ (cardReply),
+      cursor: utf8Decoder.decode(nextCursor),
+      members: decodeStringArray(members),
     };
   }
 

@@ -64,10 +64,12 @@ Key families：
 | `worker:do-storage:<ns>:<worker>` | String | Control | logical worker 到当前 `doStorageId` 的权威指针。 | Whole-worker delete 删除指针；之后 redeploy 会分配新的 storage id。 |
 | `worker:session-policy:<ns>:<worker>` | String | Control | 与 route flip 同事务提交的 active JSON projection `{version,mode,restartSequence}`。 | Whole-worker delete 删除；缺失 projection 视为默认 `preserve`。 |
 | `worker:session-policy-seq:<ns>:<worker>` | String | Control | session policy restart event 的永久单调序号分配器。 | Whole-worker delete 后仍保留，确保重建后的下一次 restart 不会复用旧 Gateway session 已观察过的 sequence。 |
-| `do:objects:<doStorageId>` | Set | do-runtime | 某个 storage id 下已观察 object 的 best-effort registry/tombstone。 | Whole-worker delete 后保留给未来平台 cleanup；object SQLite state 仍在 localDisk/EFS。 |
+| `do:objects:<doStorageId>` | Set | do-runtime | 某个 storage id 下已观察 object 的 best-effort registry/tombstone。Control 只读地读取它来提供 operator object 列表。 | Whole-worker delete 后保留给未来平台 cleanup；object SQLite state 仍在 localDisk/EFS。 |
 | `do:owner:scope:<encoded scope>` | String EX | do-runtime | `doStorageId:className:shard<N>` 的权威 owner lease。 | Lease expiry 以 Redis server `TIME` 为准；stale owner 不得 commit。 |
 | `do:owner:scope:<encoded scope>:generation` | String | do-runtime | owner scope 的 monotonic generation counter。 | 不递减；stale generation 会被拒绝。 |
 | `wf:internal:do-alarm:{<jobId>}:state` 以及相关 `wf:internal:do-alarm:*` keys | Hash/ZSET/Set | workflows | 单个 SQLite alarm row 的 backend job 权威状态。 | 成功 delivery、retry 耗尽、显式 delete 和 whole-worker cleanup 会移除 job。 |
+
+Control 的 `GET /ns/<ns>/worker/<name>/durable-objects` 是这些 key 之上的只读 operator 视图：storage pointer、active bundle 的 DO binding、object registry 的 `SCARD`，以及它的一页 `SSCAN`。Registry member 使用 do-runtime 的 `<className>:<objectName>:<shard>` 语法，name 部分经过 URI 编码。由于 registry 写入是 best-effort，计数和列表可能遗漏 storage 中确实存在的 object。Alarm job 仍在 Workflows 拥有的 DB 2 中，不属于该视图。
 
 Ownership 按 shard 划分：
 

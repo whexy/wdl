@@ -57,6 +57,12 @@ function realRedisConformanceAdapter(prefix) {
     sIsMember: async (key, member) => redisSIsMember(key, member),
     sCard: async (key) => redisSCard(key),
     sCardMany: async (keys) => keys.map((key) => redisSCard(key)),
+    sCardAndSScan: async (key, cursor, count) => {
+      const [next = "0", ...members] = redisCommand(["SSCAN", key, cursor, "COUNT", String(count)])
+        .split("\n")
+        .filter(Boolean);
+      return { count: redisSCard(key), cursor: next, members };
+    },
     zAdd: async (key, score, member) => redisZAdd(key, score, member),
     zRange: async (key, start, stop) => redisZRange(key, start, stop),
     copy: async (src, dst, opts = {}) => redisCopy(src, dst, { replace: opts.REPLACE === true }),

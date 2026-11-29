@@ -37,6 +37,7 @@ export const KNOWN_ACTIONS = new Set([
   "d1.list", "d1.create", "d1.delete",
   "d1.migrate.read", "d1.migrate.write", "d1.execute",
   "r2.bucket.list", "r2.object.list", "r2.object.head", "r2.object.get", "r2.object.delete",
+  "do.object.list",
   "ai.provider.read", "ai.provider.write", "ai.model.list",
   "host.read", "host.write",
   "auth.token.issue", "auth.token.revoke", "auth.token.list",
@@ -95,6 +96,7 @@ export const ROLES = {
       "workflow.list",
       "d1.list", "d1.migrate.read",
       "r2.bucket.list", "r2.object.list",
+      "do.object.list",
       "ai.provider.read", "ai.model.list",
       "host.read",
     ],
@@ -117,6 +119,7 @@ export const ROLES = {
       "d1.migrate.read", "d1.migrate.write",
       "d1.execute",
       "r2.bucket.list", "r2.object.list", "r2.object.head", "r2.object.get", "r2.object.delete",
+      "do.object.list",
       "ai.provider.read", "ai.provider.write", "ai.model.list",
     ],
     namespaces: [PRINCIPAL_NS_PLACEHOLDER],
@@ -129,6 +132,7 @@ export const ROLES = {
       "secret.read",
       "d1.list", "d1.migrate.read",
       "r2.bucket.list", "r2.object.list",
+      "do.object.list",
       "ai.provider.read", "ai.model.list",
     ],
     namespaces: [PRINCIPAL_NS_PLACEHOLDER],
@@ -149,6 +153,7 @@ export const ROLES = {
       "d1.migrate.read", "d1.migrate.write",
       "d1.execute",
       "r2.bucket.list", "r2.object.list", "r2.object.head", "r2.object.get", "r2.object.delete",
+      "do.object.list",
       "ai.provider.read", "ai.provider.write", "ai.model.list",
       "host.read",
     ],
@@ -183,7 +188,7 @@ export function actionCategory(action) {
   const dot = action.indexOf(".");
   if (dot < 0) return "unknown";
   const prefix = action.slice(0, dot);
-  return ["diagnostic", "namespace", "worker", "workflow", "secret", "d1", "r2", "ai", "host", "system"].includes(prefix)
+  return ["diagnostic", "namespace", "worker", "workflow", "secret", "d1", "r2", "do", "ai", "host", "system"].includes(prefix)
     ? prefix
     : "unknown";
 }
