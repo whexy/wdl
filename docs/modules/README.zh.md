@@ -19,6 +19,7 @@
 | Workflows | `workflows.md`, `workflows.zh.md` | `rust/workflows/`、`runtime/dispatch/workflow-*.js` |
 | Log tail 和 observability | `log-tail-observability.md`, `log-tail-observability.zh.md` | `runtime/tail-worker.js`、`control/handlers/logs-tail.js`、`shared/observability.js` |
 | Infra 和 deployment | `infra.md`, `infra.zh.md` | `terraform/`、`deploy/kubernetes/`、`.github/workflows/` |
+| Admin panel | `admin-panel.md`, `admin-panel.zh.md` | `system-workers/admin-panel/`、`control/handlers/namespaces.js` |
 
 ## 模块文档合同
 

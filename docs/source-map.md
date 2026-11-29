@@ -129,6 +129,7 @@ are outside this map unless they own runtime or deployable service behavior.
 | Path | Responsibility |
 |---|---|
 | `system-workers/s3-cleanup/` | Permanent `__system__` worker for post-delete ASSETS cleanup. It consumes `worker-delete-s3-cleanup`, persists task state in D1, and uses cron for replay. |
+| `system-workers/admin-panel/` | Optional `__system__` worker serving the operator admin page and relaying `/api/*` to Control on the same origin. |
 | `test-workers/` | Integration-owned worker fixtures. Tests may depend on their exact shape; the `ai-*` fixtures cover tenant facades, SDK compatibility, and the fake official-provider protocols. |
 | `examples/` | Manual demos and reference projects. Tests should not silently depend on them unless the fixture graduates to `test-workers/`. |
 | `scripts/run-integration-tests.js` | Integration worker-pool runner. |

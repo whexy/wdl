@@ -1,0 +1,9 @@
+name = "admin-panel"
+main = "src/index.js"
+compatibility_date = "2026-11-17"
+
+# CONTROL_URL is a worker-level secret, like s3-cleanup's S3 settings, so this
+# file stays deployment-neutral. Declare the panel host on __system__ and add
+# its route here before deploying; see docs/modules/admin-panel.md.
+workers_dev = false
+routes = ["admin-panel.example.com/*"]

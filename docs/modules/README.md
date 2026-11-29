@@ -24,6 +24,7 @@ paths live in [`../contributing.md`](../contributing.md).
 | Workflows | `workflows.md`, `workflows.zh.md` | `rust/workflows/`, `runtime/dispatch/workflow-*.js` |
 | Log tail and observability | `log-tail-observability.md`, `log-tail-observability.zh.md` | `runtime/tail-worker.js`, `control/handlers/logs-tail.js`, `shared/observability.js` |
 | Infra and deployment | `infra.md`, `infra.zh.md` | `terraform/`, `deploy/kubernetes/`, `.github/workflows/` |
+| Admin panel | `admin-panel.md`, `admin-panel.zh.md` | `system-workers/admin-panel/`, `control/handlers/namespaces.js` |
 
 ## Module Doc Contract
 
