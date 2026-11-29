@@ -571,6 +571,21 @@ export function parseControlRoute(pathname, method) {
       }, method === "GET" ? "queue.list" : null);
     }
 
+    // /ns/<ns>/kv[/<id>/{keys,value}]
+    if (segs[2] === "kv") {
+      const route = {
+        kind: "kv",
+        scopeRoute: "kv",
+        ns,
+        subPath: segs.slice(3),
+      };
+      if (method !== "GET") return route;
+      if (segs.length === 3) return withAction(route, "kv.namespace.list");
+      if (segs.length === 5 && segs[4] === "keys") return withAction(route, "kv.key.list");
+      if (segs.length === 5 && segs[4] === "value") return withAction(route, "kv.value.get");
+      return route;
+    }
+
     if (segs.length === 3 && segs[2] === "hosts") {
       const route = {
         kind: "hosts",

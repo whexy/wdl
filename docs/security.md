@@ -177,7 +177,7 @@ Important role boundaries:
 
 - `ops` is full-plane and bootstrap-managed.
 - `ops-observer` is cross-namespace read-only but intentionally lacks secret value,
-  workflow payload, arbitrary SQL, R2 object body/head, token list, and write
+  workflow payload, arbitrary SQL, R2 object body/head, KV value, token list, and write
   capabilities.
 - `ns` roles are tenant-namespace scoped.
 - `platform` and `platform-observer` roles are pinned to platform-tier reserved

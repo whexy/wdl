@@ -38,7 +38,7 @@
 | `runtime/assets.js` | ASSETS manifest cache、Cloudflare 默认 asset 匹配和匿名 origin 读取，供 Worker 之前的 serving 与 `env.ASSETS.fetch()` 共用。 |
 | `runtime/lib.js` | 纯 runtime helpers，例如 bundle-to-worker-code、byte normalization 和 dispatch body normalization。 |
 | `control/index.js` | system-runtime `:8082` 上的薄 HTTP dispatcher；auth 后交给 handlers。 |
-| `control/handlers/` | deploy、promote、versions、workers、namespaces、delete、secrets、hosts、reload、auth tokens、D1、R2、AI provider/credential、workflows、log tail，以及只读的 Durable Object 和 queue 视图的 endpoint handlers。 |
+| `control/handlers/` | deploy、promote、versions、workers、namespaces、delete、secrets、hosts、reload、auth tokens、D1、R2、AI provider/credential、workflows、log tail，以及只读的 Durable Object、queue 和 KV 视图的 endpoint handlers。 |
 | `control/shared.js` | Control singletons、auth wrapper、Redis publish helpers、state-bound workflow transport wiring 和共享 lifecycle/delete helpers。Direct `state.*` access 只应在这里或 dispatcher。 |
 | `control/errors.js`、`control/json-body.js`、`control/optimistic.js` | 由 `control/shared.js` re-export 的纯 Control error-response、bounded JSON request-body contract，以及 shared optimistic retry loop 上的 strict `WatchError`/Redis-session adapter。 |
 | `control/workflows-client.js` | timeout 由 caller 显式选择的 Control-to-Workflows internal POST transport；endpoint-specific response interpretation 仍由 caller 持有。 |

@@ -92,6 +92,7 @@ const controlIndex = (await importRepositoryModule("control/index.js", importSpe
   "control-handlers-versions": handlerUrl,
   "control-handlers-durable-objects": handlerUrl,
   "control-handlers-queues": handlerUrl,
+  "control-handlers-kv": handlerUrl,
   "control-handlers-deploy": handlerUrl,
   "control-handlers-promote": handlerUrl,
   "control-handlers-workers": handlerUrl,
@@ -193,6 +194,34 @@ test("control dispatcher authorizes GET /ns/<ns>/queues as queue.list", async ()
     requestId: "rid-control-index",
   }]);
   assert.deepEqual(state.handlerCalls, [{ method: "GET", ns: "demo", requestId: "rid-control-index" }]);
+});
+
+test("control dispatcher authorizes KV reads by shape and forwards the raw URL", async () => {
+  for (const [path, action, subPath] of [
+    ["/ns/demo/kv", "kv.namespace.list", []],
+    ["/ns/demo/kv/cache/keys?prefix=a", "kv.key.list", ["cache", "keys"]],
+    ["/ns/demo/kv/cache/value?key=a%2Fb", "kv.value.get", ["cache", "value"]],
+  ]) {
+    const state = resetControlIndexState();
+    const env = { REDIS_PROXY_URL: "http://redis-proxy.test" };
+
+    const response = await controlIndex.fetch(
+      new Request(`https://ctl.example${path}`),
+      env,
+      /** @type {import("@cloudflare/workers-types").ExecutionContext} */ ({})
+    );
+
+    assert.equal(response.status, 200);
+    assert.deepEqual(state.authCalls, [{
+      routeInfo: { action, ns: "demo" },
+      requestId: "rid-control-index",
+    }]);
+    assert.equal(state.handlerCalls.length, 1);
+    assert.equal(state.handlerCalls[0].env, env);
+    assert.equal(state.handlerCalls[0].ns, "demo");
+    assert.deepEqual(state.handlerCalls[0].subPath, subPath);
+    assert.equal(state.handlerCalls[0].url.pathname, path.split("?")[0]);
+  }
 });
 
 test("control dispatcher authorizes GET durable-objects as do.object.list", async () => {

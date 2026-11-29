@@ -78,7 +78,7 @@ Auth token 是 bearer token。Auth 在 Redis 中保存 token record 和 token ha
 关键 role 边界：
 
 - `ops` 是全平面权限，由 bootstrap 管理。
-- `ops-observer` 是跨 namespace read-only，但刻意没有 secret value、workflow payload、arbitrary SQL、R2 object body/head、token list 和写权限。
+- `ops-observer` 是跨 namespace read-only，但刻意没有 secret value、workflow payload、arbitrary SQL、R2 object body/head、KV value、token list 和写权限。
 - `ns` role 绑定 tenant namespace。
 - `platform` 和 `platform-observer` role 绑定 platform-tier reserved namespace。
 - `token-issuer` 不绑定 namespace；除 `/whoami` self-introspection 外，它唯一 non-diagnostic action 是 `auth.delegated_token.issue`。它不能 direct issue token、list/revoke token 或访问 tenant resource。Delegated issue 返回短期 credential；namespace resource lifecycle 不属于 auth token lifecycle。
