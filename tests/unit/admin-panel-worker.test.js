@@ -8,7 +8,7 @@ import { readRepositoryFile } from "../helpers/load-shared-module.js";
 import { readJsonResponse } from "../helpers/response-json.js";
 
 const UI = "system-workers/admin-panel/ui";
-const SCRIPT_FILES = ["core.html", "workers.html", "data.html", "platform.html"];
+const SCRIPT_FILES = ["core.html", "workers.html", "data.html", "platform.html", "resources.html"];
 const PAGE = assemblePage(
   readRepositoryFile(`${UI}/index.html`),
   SCRIPT_FILES.map((file) => readRepositoryFile(`${UI}/${file}`))
@@ -148,6 +148,26 @@ test("admin panel relay returns R2 object metadata headers only for HEAD", async
   for (const name of ["content-length", "etag", "content-encoding", "x-amz-meta-owner"]) {
     assert.equal(get.headers.get(name), null, name);
   }
+});
+
+test("admin panel relay returns KV value metadata with the value bytes", async () => {
+  const response = await withMockedFetch(
+    makeRecordingFetch([], {
+      response: () => new Response(new Uint8Array([1, 2, 3]), {
+        status: 200,
+        headers: {
+          "content-type": "application/octet-stream",
+          "x-wdl-kv-metadata": '{"owner":"caf\\u00e9"}',
+          "x-wdl-internal": "1",
+        },
+      }),
+    }),
+    () => handlePanelRequest(panelRequest("/api/ns/demo/kv/cache/value?key=a%2Fb", { headers: { "x-admin-token": "t" } }), ENV, PAGE));
+
+  assert.equal(response.status, 200);
+  assert.equal(response.headers.get("x-wdl-kv-metadata"), '{"owner":"caf\\u00e9"}');
+  assert.equal(response.headers.get("x-wdl-internal"), null);
+  assert.deepEqual([...new Uint8Array(await response.arrayBuffer())], [1, 2, 3]);
 });
 
 test("admin panel relay keeps every path under the configured Control URL", async () => {
