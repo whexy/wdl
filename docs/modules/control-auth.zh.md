@@ -46,6 +46,7 @@ Host、secret、data 和 auth 操作：
 | Method | Path | 合同 |
 |---|---|---|
 | `GET` / `POST` | `/ns/<ns>/hosts` | 列出或 reconcile declared hosts。Reconcile 会把输入 normalize 成 canonical ASCII DNS hostname、拒绝 platform-domain host，并在移除仍有 live owned patterns 的 host 时返回 409。 |
+| `GET` | `/namespaces` | 面向 `ops` 和 `ops-observer` 的跨 namespace 发现接口（action `namespace.list`）。Namespace 没有 registry，所以 Control 通过有界 `SCAN` 扫描 namespace 拥有的 DB 0 key family：`workers:<ns>`、`routes:<ns>`、`secrets:<ns>[:<worker>]`、`hosts:<ns>`、`d1:databases:<ns>` 和 `ai:providers:<ns>`，再按名称排序返回 `{ namespaces: [{ name, workers, activeWorkers, namespaceSecrets, hosts, d1Databases, aiProviders }] }`。只剩 data-plane KV、R2 object 或 token record 的 namespace 不会列出。匹配 key 超过 10,000 时返回 503 `namespace_scan_limit_exceeded`，且不再读取计数。 |
 | `POST` | `/reload` | Ops-only route resync：在 host-declaration revision fence 下从 `hosts:<ns>` 重建 declared-host gate，再发布 `routes:flush ""` 和 `patterns:invalidate "*"`。Repair 会增量限制 key scan 并预检 set cardinality，在物化 member 或 mutation 前拒绝 source key、declaration member 与 stale reverse-index key 合计超过 10,000 项的状态。 |
 | `GET` | `/ns/<ns>/worker/<name>/secrets` | 只列出 worker-level secret keys；不存在读取 secret value 的 API。 |
 | `PUT` / `DELETE` | `/ns/<ns>/worker/<name>/secrets/<KEY>` | 修改单个 worker-level secret。PUT 存储 `WDL-ENC:` envelope；active worker 会 bump 并 promote 来强制后续 cold-load 新 secrets。 |
@@ -134,7 +135,7 @@ Auth 子合同：
 - `shared/auth-roles.js` 是 capability table；不要从 route 名字推断权限。
 - Verify hot path 是 token hash lookup、token record shape validation，然后执行 `evaluateAccess({ action, ns, kind, principalNs })`。Record validation 必须证明 stored `kind` 存在于 `ROLES`，tenant-bound token 带 tenant namespace，platform-tier token 带 platform-tier reserved namespace，unbound ops token 不带 `ns`。
 - Access red line 在 role narrowing 前按固定顺序执行：unknown role、reserved namespace、reserved tenant namespace name、unknown action、auth-token operation requires ops、system operation requires ops、namespace scope，然后 role action narrowing。
-- `ops-observer` 是跨 namespace read-only，刻意不持 secret value、workflow payload、arbitrary SQL、R2 object head/body、token-list 和写权限。
+- `ops-observer` 是跨 namespace read-only，刻意不持 secret value、workflow payload、arbitrary SQL、R2 object head/body、token-list 和写权限。它可以通过 `/namespaces` 列出 namespace；namespace-bound role 不行，因为该 action 不带可供它们限定范围的 namespace。
 - Bound role 必须和 stored `ns` 自洽：tenant role 绑定 tenant namespace，platform role 绑定 platform-tier reserved namespace，unbound ops role 不应存 `ns`。
 - Reserved namespace 是 `shared/ns-pattern.js` 中的精确字面量：`__system__`、`__platform__` 和 `__community__`。当前只有 `__platform__` 在 `PLATFORM_TIER_RESERVED_NS` 中；`__system__` 是 system-runtime/control-plane reserved，`__community__` 已 reserved 但当前还不是 platform-tier role namespace。
 - Reserved namespace check 同时存在于 route/auth red line 和 role scope check；两者不能互相替代。

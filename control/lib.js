@@ -395,6 +395,13 @@ export function parseControlRoute(pathname, method) {
     }, method === "GET" ? "diagnostic.whoami" : null);
   }
 
+  if (pathname === "/namespaces") {
+    return withAction({
+      kind: "namespaceList",
+      scopeRoute: "namespace_list",
+    }, method === "GET" ? "namespace.list" : null);
+  }
+
   // /auth/tokens, /auth/tokens/<id>
   if (segs[0] === "auth" && segs[1] === "tokens" && segs.length <= 3) {
     const route = {

@@ -84,6 +84,7 @@ const controlIndex = (await importRepositoryModule("control/index.js", importSpe
   "shared-request-scope": requestScopeUrl,
   "wdl-version-source": versionUrl,
   "control-handlers-reload": handlerUrl,
+  "control-handlers-namespaces": handlerUrl,
   "control-handlers-auth-tokens": authTokensHandlerUrl,
   "control-handlers-ns-secrets": handlerUrl,
   "control-handlers-hosts": handlerUrl,
@@ -137,6 +138,23 @@ test("control dispatcher returns 405 for ops wrong-method /reload", async () => 
   }]);
   assert.deepEqual(state.handlerCalls, []);
   assert.equal(state.completed, 1);
+});
+
+test("control dispatcher authorizes GET /namespaces as namespace.list without a namespace", async () => {
+  const state = resetControlIndexState();
+
+  const response = await controlIndex.fetch(
+    new Request("https://ctl.example/namespaces", { method: "GET" }),
+    {},
+    /** @type {import("@cloudflare/workers-types").ExecutionContext} */ ({})
+  );
+
+  assert.equal(response.status, 200);
+  assert.deepEqual(state.authCalls, [{
+    routeInfo: { action: "namespace.list", ns: undefined },
+    requestId: "rid-control-index",
+  }]);
+  assert.deepEqual(state.handlerCalls, [{ method: "GET", requestId: "rid-control-index" }]);
 });
 
 for (const action of ["deploy", "promote", "delete"]) {
