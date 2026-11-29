@@ -3,11 +3,12 @@
 ## Purpose
 
 The admin panel is a browser UI for operators. It covers the Control API: namespaces,
-tokens, and route reload globally; per namespace, workers and their versions and
-secrets, D1 databases with a SQL console, R2 objects, Workflows, AI providers,
-namespace secrets, declared hosts, and live log tails. It is a client of the Control
-API with no privileges of its own: every action is authorized by Control against the
-token the operator signs in with.
+tokens, and route reload globally; per namespace, a resource overview, workers with
+their versions, version configuration, secrets, and Durable Objects, D1 databases with
+a SQL console, R2 objects, KV data, queue backlogs, cron triggers, Workflows, AI
+providers, namespace secrets, declared hosts, and live log tails. It is a client of the
+Control API with no privileges of its own: every action is authorized by Control
+against the token the operator signs in with.
 
 ## Current Implementation
 
@@ -16,16 +17,18 @@ The panel is the optional `__system__` worker `system-workers/admin-panel/`:
 - `src/panel.js` serves the page on `GET /` and relays `/api/<path>` to
   `<CONTROL_URL>/<path>`.
 - `ui/index.html` is the page shell and its one inline style block. `ui/core.html`,
-  `ui/workers.html`, `ui/data.html`, and `ui/platform.html` each hold one inline script.
-  `src/index.js` imports all five as Text modules and `assemblePage()` joins the scripts
-  into the shell at its `<!--panel:scripts-->` marker. The CLI types uploaded modules
-  by file extension and uploads every `.js` file as an ES module, so browser code lives
-  in `.html` files.
+  `ui/workers.html`, `ui/data.html`, `ui/platform.html`, and `ui/resources.html` each
+  hold one inline script. `src/index.js` imports all six as Text modules and
+  `assemblePage()` joins the scripts into the shell at its `<!--panel:scripts-->`
+  marker. The CLI types uploaded modules by file extension and uploads every `.js` file
+  as an ES module, so browser code lives in `.html` files.
 - `core.html` owns the DOM builder, the Control client, the dialog, the sidebar, and
   the hash router. View scripts register a renderer per route in `VIEWS`; the sidebar
-  lists namespace sections in `NS_SECTIONS` order, and the worker and database pages
-  render their blocks from `WORKER_SECTIONS` and `DATABASE_SECTIONS`. A new section is
-  one list entry plus one renderer.
+  lists namespace sections in `NS_SECTIONS` order and groups, and the worker and
+  database pages render their blocks from `WORKER_SECTIONS` and `DATABASE_SECTIONS`. A
+  new section is one list entry plus one renderer. `#/ns/<ns>` opens the namespace
+  Overview, and `#/ns/<ns>/workers/<name>/<section>` scrolls the worker page to that
+  section.
 
 The page follows the Frost design language, translated to plain CSS: the Frost token
 values the page uses are `:root` custom properties named after Frost's semantic tokens,
@@ -44,10 +47,15 @@ Namespaces; a namespace-bound token goes straight to its own namespace. Views:
 | Namespaces | `GET /namespaces` |
 | Tokens | `GET` / `POST /auth/tokens`, `DELETE /auth/tokens/<id>` |
 | Reload | `POST /reload` |
+| Overview | `GET /ns/<ns>/workers`, `.../d1/databases`, `.../r2/buckets` and `.../workflows` (every page, up to 20), `.../kv`, `.../queues`, `.../ai/providers`, `.../secrets`, `.../hosts`, and `GET .../worker/<name>/versions/<v>` for each active version |
 | Workers | `GET /ns/<ns>/workers` |
-| Worker | `GET .../worker/<name>/versions`, `POST .../promote`, `DELETE .../versions/<v>`, `GET .../secrets`, `PUT` / `DELETE .../secrets/<KEY>`, `POST .../delete?dry_run=1` then `POST .../delete` |
+| Worker | `GET .../worker/<name>/versions`, `GET .../versions/<v>`, `POST .../promote`, `DELETE .../versions/<v>`, `GET .../secrets`, `PUT` / `DELETE .../secrets/<KEY>`, `GET .../durable-objects?cursor=`, `POST .../delete?dry_run=1` then `POST .../delete` |
 | D1 | `GET` / `POST /ns/<ns>/d1/databases`, `DELETE .../<db>`, `POST .../<db>/query`, `GET .../<db>/migrations`, `POST .../<db>/migrations/status` |
 | R2 | `GET /ns/<ns>/r2/buckets`, `GET .../<bucket>/objects?prefix=&delimiter=/&cursor=`, `HEAD` / `GET` / `DELETE .../objects/<key>` |
+| KV | `GET /ns/<ns>/kv`, `GET .../kv/<id>/keys?prefix=&cursor=`, `GET .../kv/<id>/value?key=` |
+| Durable Objects | `GET /ns/<ns>/workers`, then `GET .../worker/<name>/durable-objects?limit=1` for each active worker |
+| Queues | `GET /ns/<ns>/queues` |
+| Cron | `GET /ns/<ns>/workers`, then `GET .../worker/<name>/versions/<v>` for each active version |
 | Workflows | `GET /ns/<ns>/workflows`, `GET .../<worker>/<workflow>/instances`, `GET .../instances/<id>?includeSteps=true`, `POST .../instances/<id>/{pause,resume,restart,terminate}` |
 | AI | `GET /ns/<ns>/ai/providers`, `PUT` / `DELETE .../providers/<name>`, `PUT .../providers/<name>/credential`, `GET /ns/<ns>/ai/models` |
 | Secrets | `GET /ns/<ns>/secrets`, `PUT` / `DELETE /ns/<ns>/secrets/<KEY>` |
@@ -57,7 +65,23 @@ Namespaces; a namespace-bound token goes straight to its own namespace. Views:
 Whole-worker delete always shows the dry-run impact first and requires typing the
 worker name. It refuses to proceed while the dry run reports blockers. Deleting a D1
 database also requires typing its name. An issued token's plaintext is shown once, in a
-dialog with a copy action.
+dialog with a copy action. Promoting or deleting a version reloads the whole worker
+page, since configuration and Durable Objects follow the active version.
+
+The Overview is a Frost stat row with one count per resource family, each linking to its
+section. Counts load in parallel; a family whose read fails shows a faint `-` with the
+error in its tooltip. Durable Object classes and cron triggers come from the active
+versions' configurations, read at most six at a time (the Cron and Durable Objects views
+share that cap), so either count is unavailable when any active configuration cannot be
+read. The worker page's Config section shows the active version (or the newest retained
+version when none is active) and offers every retained version. For a non-active
+version it compares against the active one: differing fields and rows are bold, rows
+only the active version has are struck through, and the section head counts the
+differences. Binding targets link to the D1 database, R2 bucket, KV namespace, queue,
+Durable Object section, or service worker they name. Its Durable Objects section
+appears only when the active version binds a class, and pages the best-effort object
+registry with the Control cursor. Reads assembled from active bundles (`/kv`, `/queues`)
+retry once on 503 `active_bundles_changed`.
 
 The D1 console sends the SQL, the mode (`all`, `raw`, `run`, or `exec`), and optional
 JSON params, and renders object or column/row results as a table. Migration status
@@ -65,20 +89,25 @@ reads `.sql` files the operator picks, named and checksummed (SHA-256 of the fil
 the way the CLI names and checksums its migrations directory, so status compares the
 same identities. R2 browsing lists one `/`-delimited level at a time and pages with
 the Control cursor; a download fetches the object with the token header and saves it
-through a short-lived object URL.
+through a short-lived object URL. KV key lists are unordered and can return empty pages
+with a cursor, so the first load follows the cursor until it has keys, and More stays
+until the cursor is `null`; the prefix filter is remembered for the tab. A KV value is
+shown as text when it decodes as UTF-8 (pretty-printed when it parses as JSON, first 256
+KiB) and as a hex dump of its first 4 KiB otherwise, with its `x-wdl-kv-metadata`
+metadata, and downloads through the same object-URL path as R2.
 
 ## Interfaces
 
 - `GET /`: the page, with a fresh CSP nonce for each response.
 - `/api/<path>`: relayed to Control with the same method, query, and body. Only
   `x-admin-token`, `content-type`, `accept`, and `last-event-id` are forwarded; only
-  `content-type` and `x-request-id` come back, and on `HEAD` also the R2 object
-  metadata headers `content-length`, `etag`, `last-modified`, `content-disposition`,
-  `content-encoding`, `content-language`, and `x-amz-meta-*`. A `HEAD` response has
-  no body, so these cannot disagree with bytes the relay streams. The object's
-  `cache-control` and `expires` come back as `x-wdl-object-cache-control` and
-  `x-wdl-object-expires`, so the relay's own `no-store` stays in force. Upstream
-  redirects are not followed.
+  `content-type`, `x-request-id`, and the KV value metadata header `x-wdl-kv-metadata`
+  come back, and on `HEAD` also the R2 object metadata headers `content-length`,
+  `etag`, `last-modified`, `content-disposition`, `content-encoding`,
+  `content-language`, and `x-amz-meta-*`. A `HEAD` response has no body, so these
+  cannot disagree with bytes the relay streams. The object's `cache-control` and
+  `expires` come back as `x-wdl-object-cache-control` and `x-wdl-object-expires`, so
+  the relay's own `no-store` stays in force. Upstream redirects are not followed.
 - Relay errors are JSON `{ error, message }`: 401 `missing_admin_token`, 403
   `cross_site_request`, 503 `control_url_not_configured`, and 502
   `control_unreachable`. Anything else is Control's own response.
@@ -97,9 +126,10 @@ through a short-lived object URL.
 - The page CSP allows only the nonce-tagged inline script and style and same-origin
   `connect-src`, and sets `frame-ancestors 'none'`. All responses send `nosniff`,
   `no-referrer`, and `no-store`. The script builds DOM through `textContent`
-  and properties, never HTML strings, so namespace, worker, log, SQL result, and
-  object metadata content cannot inject markup. Downloads use a `blob:` object URL
-  created from the fetched bytes, never a URL that carries the token.
+  and properties, never HTML strings, so namespace, worker, log, SQL result, object
+  metadata, var, and KV key, value, and metadata content cannot inject markup.
+  Downloads use a `blob:` object URL created from the fetched bytes, never a URL that
+  carries the token.
 
 ## Deployment / Rollout Notes
 
@@ -131,8 +161,8 @@ and public outbound, so an in-cluster URL works. The page calls the relay with r
 URLs, so an edge may also serve the panel itself under a path prefix, as long as the
 page URL ends in `/`.
 
-`ops-observer` tokens can sign in and browse; Control rejects their writes with 403,
-and the page shows that error.
+`ops-observer` tokens can sign in and browse; Control rejects their writes, R2 object
+bodies, and KV values with 403, and the page shows that error.
 
 ## Observability
 
@@ -144,7 +174,8 @@ Control. Control's own request logs record every relayed call.
 - `tests/unit/admin-panel-worker.test.js`: CSP nonce on the style and every script
   chunk, page assembly from the modules `src/index.js` imports, a parse check and an
   HTML-string ban for each script, relay header allowlists including the `HEAD`-only
-  object metadata, origin pinning, and pre-forward rejections.
+  object metadata and the KV value metadata, origin pinning, and pre-forward
+  rejections.
 - `tests/unit/control-handlers-namespaces.test.js` and the `/namespaces` route and
   auth rows in `control-lib`, `control-index`, and `auth-lib` tests.
 
@@ -153,8 +184,12 @@ Control. Control's own request logs record every relayed call.
 - No deploy from the browser; bundling stays with the CLI.
 - No namespace deletion: Control has no such operation.
 - D1 migrations can be listed and checked, not applied; apply stays with the CLI.
-- No R2 upload or bucket creation, no Workflow instance creation, and no delegated
-  token issue from the panel.
+- No R2 upload or bucket creation, no KV or queue writes, no Workflow instance
+  creation, and no delegated token issue from the panel.
+- KV namespaces and queues are the ones active workers declare, as Control lists them;
+  a KV id whose only state is stored data opens by URL (`#/ns/<ns>/kv/<id>`). Durable
+  Object counts come from the best-effort registry and can miss objects. KV expiration
+  is not shown because Control does not return it.
 - The namespace switcher suggests the namespaces `GET /namespaces` returns; a
   namespace whose only state is KV, R2 objects, or tokens is not listed there but can
   be typed in.

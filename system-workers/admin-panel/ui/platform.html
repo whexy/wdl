@@ -15,7 +15,7 @@ VIEWS.namespaces = async function renderNamespaces({ view, renderId }) {
     const rows = namespaces
       .filter((ns) => ns.name.toLowerCase().includes(needle))
       .map((ns) => h("tr", null,
-        h("th", { scope: "row", className: "mono" }, h("a", { className: "link", href: `#/ns/${enc(ns.name)}/workers` }, ns.name)),
+        h("th", { scope: "row", className: "mono" }, h("a", { className: "link", href: nsHash(ns.name) }, ns.name)),
         countCell(ns.workers), countCell(ns.activeWorkers), countCell(ns.namespaceSecrets),
         countCell(ns.hosts), countCell(ns.d1Databases), countCell(ns.aiProviders)));
     fill(body, tableBlock({

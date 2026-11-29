@@ -414,18 +414,9 @@ async function showObjectInfo(ns, bucket, key) {
   await notice("Object metadata", facts(entries));
 }
 
-// The token travels in a header, so a plain link cannot download; fetch the
-// bytes and hand the browser a short-lived object URL instead.
 async function downloadObject(ns, bucket, key) {
   const response = await apiFetch(objectPath(ns, bucket, key), { accept: "*/*" });
   if (!response.ok) throw await errorFrom(response);
-  const url = URL.createObjectURL(await response.blob());
-  const link = h("a", { href: url, download: key.split("/").filter(Boolean).pop() || "download", hidden: true });
-  document.body.append(link);
-  link.click();
-  link.remove();
-  // Revoking right after click() can cancel the download before the browser
-  // has read the blob.
-  setTimeout(() => URL.revokeObjectURL(url), 40_000);
+  saveBlob(await response.blob(), key.split("/").filter(Boolean).pop() || "download");
 }
 </script>

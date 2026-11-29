@@ -15,7 +15,8 @@ const SCRIPTS_PLACEHOLDER = "<!--panel:scripts-->";
 // Only what the Control API reads. Cookies, forwarding headers, and other
 // ambient browser state stay out of the upstream request.
 const FORWARDED_REQUEST_HEADERS = ["x-admin-token", "content-type", "accept", "last-event-id"];
-const FORWARDED_RESPONSE_HEADERS = ["content-type", "x-request-id"];
+// x-wdl-kv-metadata is the stored metadata Control returns with a KV value.
+const FORWARDED_RESPONSE_HEADERS = ["content-type", "x-request-id", "x-wdl-kv-metadata"];
 // R2 object metadata, which Control answers on HEAD. A HEAD response has no
 // body, so these cannot disagree with bytes the relay re-streams (a forwarded
 // content-length could, once fetch has decoded a content-encoding).
