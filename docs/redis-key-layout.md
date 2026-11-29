@@ -150,7 +150,9 @@ deleted state remains observable.
 worker route and may be removed when the last active worker is deleted.
 Namespace-level resources such as secrets and data-plane state can outlive membership
 in this set. Auth reads this set during delegated token issue only as a best-effort
-generated-namespace collision signal, not as a permanent namespace registry.
+generated-namespace collision signal, not as a permanent namespace registry. Control's
+`GET /namespaces` likewise does not read it: discovery scans the namespace-owned key
+families listed in `docs/modules/control-auth.md`.
 
 `routes:<ns>` and `worker-versions:<ns>:<name>` are constructed only through
 `shared/worker-contract.js#routesKey` / `#workerVersionsKey` (and their Rust mirror

@@ -329,6 +329,21 @@ export class RedisCommandSurface {
     ));
   }
 
+  /** @param {string[]} setKeys @param {string[]} hashKeys */
+  async sCardManyAndHLenMany(setKeys, hashKeys) {
+    const replies = /** @type {number[]} */ (await this._execPipeline(
+      "SCARD_HLEN_PIPELINE",
+      [
+        ...setKeys.map((key) => ["SCARD", key]),
+        ...hashKeys.map((key) => ["HLEN", key]),
+      ]
+    ));
+    return {
+      setCards: replies.slice(0, setKeys.length),
+      hashLens: replies.slice(setKeys.length),
+    };
+  }
+
   /** @param {string} key */
   async incr(key) {
     return /** @type {number} */ (await this._exec("INCR", key));

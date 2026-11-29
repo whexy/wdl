@@ -1132,6 +1132,8 @@ test("parseControlRoute: known endpoints map to action", () => {
   assertAuthRoute("/reload", "POST", { action: "system.reload" });
   // /whoami — only GET
   assertAuthRoute("/whoami", "GET", { action: "diagnostic.whoami" });
+  // /namespaces — only GET
+  assertAuthRoute("/namespaces", "GET", { action: "namespace.list" });
   // /auth/tokens
   assertAuthRoute("/auth/tokens", "POST", { action: "auth.token.issue" });
   assertAuthRoute("/auth/tokens", "GET",  { action: "auth.token.list" });
@@ -1314,6 +1316,8 @@ test("parseControlRoute: unknown shape has no action (red line 3 in evaluateAcce
   assertNoAuthAction("/reload", "GET");  // wrong method
   assertNoAuthAction("/reload", "DELETE");
   assertNoAuthAction("/whoami", "POST");
+  assertNoAuthAction("/namespaces", "POST");
+  assertNoAuthAction("/namespaces/demo", "GET");
 });
 
 test("parseControlRoute: trailing junk on known prefix has no action", () => {

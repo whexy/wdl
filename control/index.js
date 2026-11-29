@@ -25,6 +25,7 @@ import {
 import { createHttpRequestScope } from "shared-request-scope";
 import WDL_VERSION_SOURCE from "wdl-version-source";
 import { handle as handleReload } from "control-handlers-reload";
+import { handle as handleNamespaces } from "control-handlers-namespaces";
 import { handle as handleAuthTokens } from "control-handlers-auth-tokens";
 import { handle as handleNsSecrets } from "control-handlers-ns-secrets";
 import { handle as handleHosts } from "control-handlers-hosts";
@@ -323,6 +324,10 @@ export default {
       }
       if (routeInfo.kind === "whoami") {
         return finalize(jsonError(405, "method_not_allowed", "Method not allowed"));
+      }
+
+      if (routeInfo.kind === "namespaceList") {
+        return finalize(await handleNamespaces({ method, requestId }));
       }
 
       if (routeInfo.kind === "authTokens") {

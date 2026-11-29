@@ -202,6 +202,7 @@ const controlWorker :Workerd.Worker = (
     (name = "control-r2",            esModule = embed "../control/r2.js"),
     (name = "control-cron-index",    esModule = embed "../control/cron-index.js"),
     (name = "control-handlers-reload",          esModule = embed "../control/handlers/reload.js"),
+    (name = "control-handlers-namespaces",      esModule = embed "../control/handlers/namespaces.js"),
     (name = "control-handlers-auth-tokens",     esModule = embed "../control/handlers/auth-tokens.js"),
     (name = "control-handlers-secret-put",      esModule = embed "../control/handlers/secret-put.js"),
     (name = "control-handlers-ns-secrets",      esModule = embed "../control/handlers/ns-secrets.js"),
