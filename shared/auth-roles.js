@@ -39,6 +39,7 @@ export const KNOWN_ACTIONS = new Set([
   "r2.bucket.list", "r2.object.list", "r2.object.head", "r2.object.get", "r2.object.delete",
   "do.object.list",
   "queue.list",
+  "kv.namespace.list", "kv.key.list", "kv.value.get",
   "ai.provider.read", "ai.provider.write", "ai.model.list",
   "host.read", "host.write",
   "auth.token.issue", "auth.token.revoke", "auth.token.list",
@@ -87,9 +88,9 @@ export const ROLES = {
   },
   // Cross-ns observer. No secret.read (cross-tenant blast radius); no
   // auth.token.list (red line 4 prevails anyway, kept off the role for
-  // representational consistency); no d1.execute (arbitrary SQL); no
-  // writes. red line 1 lets it bypass reserved-ns then ROLES.actions
-  // shrinks it to read-only.
+  // representational consistency); no d1.execute (arbitrary SQL); no R2
+  // object or KV value reads (tenant payloads); no writes. red line 1 lets
+  // it bypass reserved-ns then ROLES.actions shrinks it to read-only.
   "ops-observer": {
     actions: [
       "namespace.list",
@@ -99,6 +100,7 @@ export const ROLES = {
       "r2.bucket.list", "r2.object.list",
       "do.object.list",
       "queue.list",
+      "kv.namespace.list", "kv.key.list",
       "ai.provider.read", "ai.model.list",
       "host.read",
     ],
@@ -123,6 +125,7 @@ export const ROLES = {
       "r2.bucket.list", "r2.object.list", "r2.object.head", "r2.object.get", "r2.object.delete",
       "do.object.list",
       "queue.list",
+      "kv.namespace.list", "kv.key.list", "kv.value.get",
       "ai.provider.read", "ai.provider.write", "ai.model.list",
     ],
     namespaces: [PRINCIPAL_NS_PLACEHOLDER],
@@ -137,6 +140,7 @@ export const ROLES = {
       "r2.bucket.list", "r2.object.list",
       "do.object.list",
       "queue.list",
+      "kv.namespace.list", "kv.key.list",
       "ai.provider.read", "ai.model.list",
     ],
     namespaces: [PRINCIPAL_NS_PLACEHOLDER],
@@ -159,6 +163,7 @@ export const ROLES = {
       "r2.bucket.list", "r2.object.list", "r2.object.head", "r2.object.get", "r2.object.delete",
       "do.object.list",
       "queue.list",
+      "kv.namespace.list", "kv.key.list", "kv.value.get",
       "ai.provider.read", "ai.provider.write", "ai.model.list",
       "host.read",
     ],
@@ -193,7 +198,7 @@ export function actionCategory(action) {
   const dot = action.indexOf(".");
   if (dot < 0) return "unknown";
   const prefix = action.slice(0, dot);
-  return ["diagnostic", "namespace", "worker", "workflow", "secret", "d1", "r2", "do", "queue", "ai", "host", "system"].includes(prefix)
+  return ["diagnostic", "namespace", "worker", "workflow", "secret", "d1", "r2", "do", "queue", "kv", "ai", "host", "system"].includes(prefix)
     ? prefix
     : "unknown";
 }

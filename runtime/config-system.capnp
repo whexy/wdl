@@ -211,6 +211,7 @@ const controlWorker :Workerd.Worker = (
     (name = "control-handlers-versions",        esModule = embed "../control/handlers/versions.js"),
     (name = "control-handlers-durable-objects", esModule = embed "../control/handlers/durable-objects.js"),
     (name = "control-handlers-queues",          esModule = embed "../control/handlers/queues.js"),
+    (name = "control-handlers-kv",              esModule = embed "../control/handlers/kv.js"),
     (name = "control-active-bundles",           esModule = embed "../control/active-bundles.js"),
     (name = "control-handlers-deploy",          esModule = embed "../control/handlers/deploy.js"),
     (name = "control-handlers-promote",         esModule = embed "../control/handlers/promote.js"),
@@ -302,6 +303,8 @@ const controlWorker :Workerd.Worker = (
     (name = "WDL_INTERNAL_AUTH_TOKEN", fromEnvironment = "WDL_INTERNAL_AUTH_TOKEN"),
     (name = "DATA_REDIS_ADDR",        fromEnvironment = "DATA_REDIS_ADDR"),
     (name = "DATA_REDIS_DB",          fromEnvironment = "DATA_REDIS_DB"),
+    # Operator KV reads go through redis-proxy, the KV layout owner.
+    (name = "REDIS_PROXY_URL",        fromEnvironment = "REDIS_PROXY_URL"),
     # Control verifies admin tokens through Auth; the mesh token above
     # authenticates only private service calls (see auth/index.js).
     (name = "AUTH",                   service = "auth"),
