@@ -58,7 +58,7 @@ Panel 是可选的 `__system__` worker `system-workers/admin-panel/`：
    wdl deploy system-workers/admin-panel --ns __system__
    ```
 
-`CONTROL_URL` 必须是 host 为 gateway `ADMIN_HOST` 的 `http(s)` URL；只使用它的 origin。`__system__` worker 拥有 private 和 public outbound，所以只要 in-cluster URL 能以该 host 解析到 gateway 就可以使用。
+`CONTROL_URL` 与 CLI 使用的 control URL 相同：一个经由 gateway `ADMIN_HOST` 到达 Control 的 `http(s)` URL；如果 edge 在某个 path prefix 下提供 Control（例如 `/_control`），可以带上该 prefix。`__system__` worker 拥有 private 和 public outbound，所以 in-cluster URL 也可以使用。页面用相对 URL 调用 relay，因此 edge 也可以在 path prefix 下提供 panel 本身，只要页面 URL 以 `/` 结尾。
 
 `ops-observer` token 可以登录并浏览；Control 会以 403 拒绝它们的写操作，页面会显示该错误。
 
