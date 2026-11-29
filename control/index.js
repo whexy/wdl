@@ -32,6 +32,7 @@ import { handle as handleHosts } from "control-handlers-hosts";
 import { handle as handleWorkerSecrets } from "control-handlers-worker-secrets";
 import { handle as handleVersions } from "control-handlers-versions";
 import { handle as handleDurableObjects } from "control-handlers-durable-objects";
+import { handle as handleQueues } from "control-handlers-queues";
 import { handle as handleDeploy } from "control-handlers-deploy";
 import { handle as handlePromote } from "control-handlers-promote";
 import { handle as handleWorkers } from "control-handlers-workers";
@@ -93,6 +94,7 @@ const NS_SCOPED_KINDS = new Set([
   "ai",
   "workflows",
   "workers",
+  "queues",
 ]);
 
 const PLATFORM_VERSION = platformVersionFromSource(WDL_VERSION_SOURCE);
@@ -193,6 +195,8 @@ async function dispatchNamespaceRoute(routeInfo, context) {
       return await handleWorkers({
         method, nsName, requestId,
       });
+    case "queues":
+      return await handleQueues({ method, ns: nsName, requestId });
   }
 }
 

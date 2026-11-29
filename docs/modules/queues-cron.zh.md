@@ -120,6 +120,8 @@ queue-delayed-wake                Stream, delayed ZSET dispatcher 的 wake signa
 
 Index 不是权威状态。Writer 只负责添加 index member；scheduler reconcile 在确认被引用 key 不存在后负责 stale cleanup。
 
+Control 的 `GET /ns/<ns>/queues` 是只读的 operator 视图。它从 namespace 的 active bundle 推导 queue 名称（producer binding、consumer entry 以及它们的 dead-letter target），再按每 64 个 queue 一次只读 Lua snapshot，从 DB 1 读取每个 queue 的 main stream 长度、`XINFO GROUPS`、delayed ZSET 基数，以及 dead-letter 和 orphan stream 长度。它不读取 `queue:index:*` set 或 `queue-consumer:*` projection，也从不创建 group 或修改 queue state。
+
 ## Ownership / 并发 / 失败语义
 
 Cron：

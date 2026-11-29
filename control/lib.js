@@ -563,6 +563,14 @@ export function parseControlRoute(pathname, method) {
       if (segs.length === 3 || segs.length === 4) return route;
     }
 
+    if (segs.length === 3 && segs[2] === "queues") {
+      return withAction({
+        kind: "queues",
+        scopeRoute: "queues",
+        ns,
+      }, method === "GET" ? "queue.list" : null);
+    }
+
     if (segs.length === 3 && segs[2] === "hosts") {
       const route = {
         kind: "hosts",

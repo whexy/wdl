@@ -210,6 +210,8 @@ const controlWorker :Workerd.Worker = (
     (name = "control-handlers-worker-secrets",  esModule = embed "../control/handlers/worker-secrets.js"),
     (name = "control-handlers-versions",        esModule = embed "../control/handlers/versions.js"),
     (name = "control-handlers-durable-objects", esModule = embed "../control/handlers/durable-objects.js"),
+    (name = "control-handlers-queues",          esModule = embed "../control/handlers/queues.js"),
+    (name = "control-active-bundles",           esModule = embed "../control/active-bundles.js"),
     (name = "control-handlers-deploy",          esModule = embed "../control/handlers/deploy.js"),
     (name = "control-handlers-promote",         esModule = embed "../control/handlers/promote.js"),
     (name = "control-handlers-workers",         esModule = embed "../control/handlers/workers.js"),
