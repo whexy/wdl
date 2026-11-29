@@ -82,9 +82,12 @@ Deploy it with an `ops` token, after `GET /namespaces` is live in Control:
    wdl deploy system-workers/admin-panel --ns __system__
    ```
 
-`CONTROL_URL` must be an `http(s)` URL whose host is the gateway's `ADMIN_HOST`; only
-its origin is used. `__system__` workers have private and public outbound, so an
-in-cluster URL works when it resolves to the gateway with that host.
+`CONTROL_URL` is the same control URL the CLI uses: an `http(s)` URL that reaches
+Control through the gateway's `ADMIN_HOST`, optionally with a path prefix when an edge
+serves Control under one (for example `/_control`). `__system__` workers have private
+and public outbound, so an in-cluster URL works. The page calls the relay with relative
+URLs, so an edge may also serve the panel itself under a path prefix, as long as the
+page URL ends in `/`.
 
 `ops-observer` tokens can sign in and browse; Control rejects their writes with 403,
 and the page shows that error.
