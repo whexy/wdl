@@ -2,11 +2,11 @@
 "use strict";
 
 // Shared runtime for the panel's scripts: DOM builder, Control client,
-// dialogs, the sidebar shell, and the hash router. View scripts register
-// renderers in VIEWS; boot runs once every script has loaded.
+// loading state, dialogs, the sidebar shell, and the hash router. View
+// scripts register renderers in VIEWS; boot runs once every script has loaded.
 
 const TOKEN_KEY = "wdl-admin-token";
-const state = { token: readToken(), whoami: null, tail: null, namespaces: null, renderId: 0 };
+const state = { token: readToken(), whoami: null, tail: null, namespaces: null, renderId: 0, swap: null };
 const VIEWS = {};
 
 // Sidebar order of the per-namespace sections, in visually separated
@@ -56,6 +56,66 @@ function fill(el, ...children) {
   el.replaceChildren(...children.flat(Infinity).filter((c) => c !== null && c !== undefined && c !== false));
 }
 
+const SVG_NS = "http://www.w3.org/2000/svg";
+const ICONS = {
+  refresh: ["M20 11a8 8 0 1 0-2.3 5.7", "M20 4v7h-7"],
+  menu: ["M4 6h16", "M4 12h16", "M4 18h16"],
+  logo: ["m12 3 9 4.5-9 4.5-9-4.5z", "m3 12 9 4.5 9-4.5", "m3 16.5 9 4.5 9-4.5"],
+};
+
+function icon(name, className = "icon") {
+  const svg = document.createElementNS(SVG_NS, "svg");
+  const attrs = {
+    viewBox: "0 0 24 24", fill: "none", stroke: "currentColor", "stroke-width": "2",
+    "stroke-linecap": "round", "stroke-linejoin": "round", "aria-hidden": "true", class: className,
+  };
+  for (const [key, value] of Object.entries(attrs)) svg.setAttribute(key, value);
+  for (const d of ICONS[name]) {
+    const path = document.createElementNS(SVG_NS, "path");
+    path.setAttribute("d", d);
+    svg.append(path);
+  }
+  return svg;
+}
+
+// --- loading ---------------------------------------------------------------
+
+// Requests in flight per render. While the current render has any, the page
+// carries aria-busy: content dims and the refresh icon spins. The count
+// drops a task later, so a view that chains reads after an await stays busy
+// between them.
+const inflight = new Map();
+
+function syncBusy() {
+  $("page").setAttribute("aria-busy", String(inflight.has(state.renderId)));
+}
+
+function track(promise) {
+  const id = state.renderId;
+  inflight.set(id, (inflight.get(id) ?? 0) + 1);
+  syncBusy();
+  const done = () => setTimeout(() => {
+    const left = inflight.get(id) - 1;
+    if (left > 0) inflight.set(id, left);
+    else inflight.delete(id);
+    settle(id);
+  });
+  promise.then(done, done);
+  return promise;
+}
+
+// A refresh renders into a detached view and swaps it in once its reads have
+// settled, so the old content stays on screen until the new answer.
+function settle(id) {
+  syncBusy();
+  if (id !== state.renderId || inflight.has(id) || state.swap?.renderId !== id) return;
+  const old = $("view");
+  const hadFocus = old.contains(document.activeElement);
+  old.replaceWith(state.swap.view);
+  state.swap = null;
+  if (hadFocus) $("view").querySelector("[data-refresh]")?.focus();
+}
+
 // --- Control client --------------------------------------------------------
 
 class ApiError extends Error {
@@ -77,8 +137,9 @@ async function errorFrom(response) {
   );
 }
 
-// Relative, so the panel also works under an edge path prefix.
-function apiFetch(path, { method = "GET", body, signal, accept = "application/json" } = {}) {
+// Relative, so the panel also works under an edge path prefix. Untracked:
+// the log tail streams for as long as it runs.
+function rawFetch(path, { method = "GET", body, signal, accept = "application/json" } = {}) {
   const headers = { "x-admin-token": state.token, accept };
   if (body !== undefined) headers["content-type"] = "application/json";
   return fetch(`api${path}`, {
@@ -89,14 +150,22 @@ function apiFetch(path, { method = "GET", body, signal, accept = "application/js
   });
 }
 
-async function api(path, options) {
-  const response = await apiFetch(path, options);
+function apiFetch(path, options) {
+  return track(rawFetch(path, options));
+}
+
+async function apiCall(path, options) {
+  const response = await rawFetch(path, options);
   if (!response.ok) {
     const error = await errorFrom(response);
     if (response.status === 401) signOut(error.message);
     throw error;
   }
   return response.json().catch(() => null);
+}
+
+function api(path, options) {
+  return track(apiCall(path, options));
 }
 
 // Reads assembled from every active bundle fail with active_bundles_changed
@@ -131,15 +200,35 @@ async function mapLimit(items, limit, fn) {
 
 // --- small building blocks -------------------------------------------------
 
-function errorLine(err) {
+function errorParts(err) {
+  return [err instanceof ApiError ? [h("span", { className: "font-mono" }, err.code), " "] : null,
+    err?.message ?? String(err)];
+}
+
+// A failure under the control or block it belongs to.
+function errorText(err) {
   if (err?.name === "AbortError") return null;
-  return h("p", { className: "error", role: "alert" },
-    err instanceof ApiError ? h("span", { className: "code" }, err.code) : null,
-    err?.message ?? String(err));
+  return h("p", { className: "error-text", role: "alert" }, errorParts(err));
+}
+
+// A failed page load: the Notice row in the content's place.
+function failure(err) {
+  if (err?.name === "AbortError") return null;
+  return h("p", { className: "notice status-danger gutter", role: "alert" }, errorParts(err));
 }
 
 function showError(slot, err) {
-  fill(slot, errorLine(err));
+  fill(slot, errorText(err));
+}
+
+function toast(message) {
+  const el = h("div", { className: "notice toast status-ok", role: "status" }, message);
+  document.body.append(el);
+  setTimeout(() => el.remove(), 5000);
+}
+
+function badge(text, status) {
+  return h("span", { className: status ? `badge status-${status}` : "badge" }, text);
 }
 
 function formatTime(value) {
@@ -157,24 +246,36 @@ function formatBytes(bytes) {
   return unit === 0 ? `${value} B` : `${value.toFixed(value < 10 ? 1 : 0)} ${units[unit]}`;
 }
 
-function button(label, onclick, { solid = false, title, type = "button" } = {}) {
-  return h("button", { type, className: solid ? "btn-solid" : "btn-glass", onclick, title }, label);
+const BUTTON_KINDS = { glass: "btn-glass", solid: "btn-solid", ghost: "btn-ghost" };
+
+function button(label, onclick, { kind = "glass", sm = false, danger = false, title, type = "button" } = {}) {
+  const className = [BUTTON_KINDS[kind], sm ? "btn-sm" : null, danger ? "btn-danger" : null].filter(Boolean).join(" ");
+  return h("button", { type, className, onclick, title }, label);
+}
+
+// A dense action in a table row.
+function rowButton(label, onclick, { danger = false, title } = {}) {
+  return button(label, onclick, { kind: "ghost", sm: true, danger, title });
 }
 
 function linkButton(label, href, title) {
-  return h("a", { className: "btn-glass", href, title }, label);
+  return h("a", { className: "btn-ghost", href, title }, label);
 }
 
-// Runs an action with its button disabled and labelled with a short verb.
-async function busy(btn, verb, action) {
-  const label = btn.textContent;
+// Links inside the dashboard are ghost buttons; in a cell the text keeps the
+// column's left edge.
+function rowLink(text, href, mono = true) {
+  return h("a", { className: mono ? "btn-ghost btn-sm row-link font-mono" : "btn-ghost btn-sm row-link", href }, text);
+}
+
+// Runs an action with its button disabled; the page's busy state shows the
+// request, so the label stays.
+async function busy(btn, action) {
   btn.disabled = true;
-  btn.textContent = verb;
   try {
     return await action();
   } finally {
     btn.disabled = false;
-    btn.textContent = label;
   }
 }
 
@@ -183,7 +284,7 @@ function input(attrs) {
 }
 
 function field(label, control) {
-  return h("label", { className: "field" }, h("span", null, label), control);
+  return h("label", { className: "field" }, h("span", { className: "field-label" }, label), control);
 }
 
 function facts(entries) {
@@ -204,58 +305,101 @@ function saveBlob(blob, name) {
   setTimeout(() => URL.revokeObjectURL(url), 40_000);
 }
 
+// Command output and raw values on the terminal surface, dark in both themes.
+function terminal(text, { wrap = true, scroll = true } = {}) {
+  return h("pre", {
+    className: ["bg-terminal text-on-terminal font-mono text-sm rounded-xl p-4 overflow-x-auto",
+      wrap ? "whitespace-pre-wrap wrap-anywhere" : "whitespace-pre", scroll ? "terminal-scroll" : null].filter(Boolean).join(" "),
+  }, text);
+}
+
 function jsonBlock(value) {
-  return h("pre", { className: "json" }, JSON.stringify(value, null, 2));
+  return terminal(JSON.stringify(value, null, 2));
 }
 
 function cell(value, className) {
   return h("td", { className }, value);
 }
 
-function countCell(value) {
-  return h("td", { className: value === 0 ? "num faint" : "num" }, value);
+function numCell(value) {
+  return h("td", { className: "text-right" }, value);
+}
+
+// A value that cannot be shown: a faint dash, the reason in its tooltip.
+function noneCell(title, className = "") {
+  return h("td", { className: `${className} text-ink-faint`.trim(), title }, "–");
 }
 
 function actionsCell(...buttons) {
   return h("td", { className: "row-actions" }, h("div", null, buttons));
 }
 
-// A paper surface holding one table, under an optional heading. With no rows
-// it shows one muted line stating the fact, with the create action beside it.
+function dataTable(columns, rows, className = "data-table nowrap") {
+  return h("div", { className: "overflow-x-auto", tabIndex: 0 },
+    h("table", { className },
+      h("thead", null, h("tr", null, columns.map((c) =>
+        h("th", { scope: "col", className: c.num ? "text-right" : "" }, c.label ?? "")))),
+      h("tbody", null, rows)));
+}
+
+function cardHead(title, ...tools) {
+  const kept = tools.flat().filter(Boolean);
+  if (!title && kept.length === 0) return null;
+  return h("div", { className: "card-head" },
+    title ? h("h2", { className: "chart-title" }, title) : h("span"),
+    kept.length ? h("div", { className: "card-tools" }, kept) : null);
+}
+
+// The Breakdown table: a paper card holding one table under an optional
+// title and action. With no rows it shows one empty-state line.
 function tableBlock({ label, title, columns, rows, empty, action, status, after }) {
-  const head = title || (action && rows.length)
-    ? h("div", { className: "block-head" }, title ? h("h2", null, title) : h("span"), rows.length ? action : null)
-    : null;
-  return h("section", { className: "paper block", "aria-label": label ?? title },
-    head,
+  return h("section", { className: "paper card", "aria-label": label ?? title },
+    cardHead(title, action),
+    rows.length === 0 ? h("p", { className: "empty-state" }, empty) : dataTable(columns, rows),
     status,
-    rows.length === 0
-      ? h("div", { className: "empty" }, h("span", null, empty), action)
-      : h("div", { className: "table-scroll", tabIndex: 0 },
-        h("table", { className: "data" },
-          h("thead", null, h("tr", null, columns.map((c) =>
-            h("th", { scope: "col", className: c.num ? "num" : "" }, c.label ?? "")))),
-          h("tbody", null, rows))),
     after);
 }
 
-// A titled paper block; the heading is the section's name, nothing more.
+// A paper card; the heading is the section's name, nothing more.
 function block(title, ...children) {
-  return h("section", { className: "paper block" },
-    title ? h("div", { className: "block-head" }, h("h2", null, title)) : null,
-    h("div", { className: "block-body" }, children));
+  return h("section", { className: "paper card", "aria-label": title ?? undefined }, cardHead(title), children);
 }
 
+// A container a view fills once its data arrives; empty until then.
+function content(attrs) {
+  return h("div", { className: "stack", ...attrs });
+}
+
+function refreshButton() {
+  return h("button", {
+    type: "button", className: "btn-ghost p-2", "aria-label": "Refresh", title: "Refresh",
+    "data-refresh": true, onclick: refreshView,
+  }, icon("refresh", "icon busy-spin"));
+}
+
+// The App header: crumbs as ghost links, the current item as the h1, then the
+// view's controls and refresh pushed right.
 function pageHead(crumbs, ...tools) {
-  const parts = crumbs.flatMap((crumb, index) => [
-    index > 0 ? h("span", { className: "sep", "aria-hidden": "true" }, "/") : null,
-    Array.isArray(crumb) ? h("a", { className: "nav-link", href: crumb[1] }, crumb[0]) : crumb,
-  ]);
-  return h("div", { className: "page-head" }, h("h1", null, parts), h("div", { className: "toolbar" }, tools));
+  const links = crumbs.slice(0, -1).flatMap(([label, href]) =>
+    [h("a", { className: "btn-ghost", href }, label), h("span", { className: "crumb-sep", "aria-hidden": "true" }, "/")]);
+  const menu = h("button", {
+    type: "button", className: "btn-ghost p-2 menu-toggle", "aria-label": "Menu", title: "Menu",
+    "aria-controls": "sidebar", "aria-expanded": "false",
+    onclick: () => setDrawer(!$("sidebar").classList.contains("open")),
+  }, icon("menu"));
+  return h("header", { className: "glass-card app-header" },
+    h("div", { className: "glow-blob glow-header-a" }),
+    h("div", { className: "glow-blob glow-header-b" }),
+    h("div", { className: "app-header-body" },
+      menu,
+      h("div", { className: "crumbs" }, links, h("h1", { className: "app-title" }, crumbs.at(-1))),
+      h("span", { className: "flex-1" }),
+      tools.flat().filter(Boolean),
+      refreshButton()));
 }
 
-function loading() {
-  return h("p", { className: "muted" }, "Loading…");
+function showView(view, header, ...children) {
+  fill(view, header, h("div", { className: "busy-fade stack" }, children));
 }
 
 // Re-renders after an await only while the view that started them is still
@@ -269,31 +413,32 @@ function isCurrent(renderId) {
 const dialog = $("dialog");
 
 // Opens the shared dialog. `content` is a node list; `onSubmit` runs with the
-// submit button busy, keeps the dialog open and shows its error when it
+// submit button disabled, keeps the dialog open and shows its error when it
 // throws, and resolves the dialog with its return value otherwise.
-function openDialog({ title, content = [], submit, busyLabel, onSubmit = () => true, cancel = "Cancel", typeToConfirm }) {
-  const status = h("div");
-  const submitButton = h("button", { type: "submit", className: "btn-solid" }, submit);
+function openDialog({ title, content: body = [], submit, danger = false, onSubmit = () => true, cancel = "Cancel", typeToConfirm }) {
+  const status = h("div", { className: "status" });
+  const submitButton = h("button", { type: "submit", className: danger ? "btn-solid btn-danger" : "btn-solid" }, submit);
   const cancelButton = cancel
     ? h("button", { type: "button", className: "btn-glass", onclick: () => dialog.close() }, cancel)
     : null;
-  const body = [...content];
+  const fields = [...body];
   if (typeToConfirm) {
     const confirmInput = input({
-      "aria-label": `Type ${typeToConfirm} to confirm`,
+      className: "input font-mono",
       oninput: () => { submitButton.disabled = confirmInput.value !== typeToConfirm; },
     });
     submitButton.disabled = true;
-    body.push(field(h("span", null, "Type ", h("span", { className: "mono" }, typeToConfirm), " to confirm"), confirmInput));
+    fields.push(field(["Type ", h("span", { className: "font-mono" }, typeToConfirm), " to confirm"], confirmInput));
   }
   let result = null;
   const form = h("form", {
+    className: "dialog-form",
     onsubmit: async (event) => {
       event.preventDefault();
       if (submitButton.disabled) return;
       fill(status);
       try {
-        const value = await busy(submitButton, busyLabel ?? `${submit}…`, () => onSubmit(form));
+        const value = await busy(submitButton, () => onSubmit(form));
         if (value === undefined) return;
         result = value;
         dialog.close();
@@ -302,10 +447,10 @@ function openDialog({ title, content = [], submit, busyLabel, onSubmit = () => t
       }
     },
   },
-  h("h2", { id: "dialog-title" }, title),
-  body,
+  h("h2", { id: "dialog-title", className: "chart-title wrap-anywhere" }, title),
+  fields,
   status,
-  h("div", { className: "dialog-actions" }, cancelButton, submitButton));
+  h("div", { className: "dialog-foot" }, cancelButton, submitButton));
   fill(dialog, form);
   dialog.showModal();
   (form.querySelector("input:not([readonly]), textarea, select") ?? submitButton).focus();
@@ -317,17 +462,23 @@ function openDialog({ title, content = [], submit, busyLabel, onSubmit = () => t
   });
 }
 
-function confirmAction({ title, body, action, typeToConfirm }) {
+// The one line under a dialog title that says what the action does.
+function consequence(text) {
+  return h("p", { className: "text-ink-muted" }, text);
+}
+
+function confirmAction({ title, body, action, danger = false, typeToConfirm }) {
   return openDialog({
     title,
     content: body === undefined ? [] : [body],
     submit: action,
+    danger,
     typeToConfirm,
   }).then(Boolean);
 }
 
-function notice(title, ...content) {
-  return openDialog({ title, content, submit: "Close", cancel: null });
+function infoDialog(title, ...body) {
+  return openDialog({ title, content: body, submit: "Close", cancel: null });
 }
 
 // --- shell -----------------------------------------------------------------
@@ -349,37 +500,39 @@ function signOut(reason) {
 
 function setDrawer(open) {
   $("sidebar").classList.toggle("open", open);
-  $("scrim").classList.toggle("open", open);
-  $("menu").setAttribute("aria-expanded", String(open));
+  $("scrim").hidden = !open;
+  for (const toggle of document.querySelectorAll("[aria-controls=sidebar]")) {
+    toggle.setAttribute("aria-expanded", String(open));
+  }
   if (open) $("sidebar").querySelector("a, input")?.focus();
 }
 
 function navLink(label, href, current) {
-  return h("a", {
-    className: current ? "nav-link nav-link-active" : "nav-link",
-    href,
-    "aria-current": current ? "page" : undefined,
-  }, label);
+  return h("a", { className: "btn-ghost nav-item", href, "aria-current": current ? "page" : undefined }, label);
+}
+
+function brand(tag = "a") {
+  return h(tag, { className: "brand", href: tag === "a" ? "#/" : undefined },
+    h("span", { className: "icon-tile text-ink-glass bg-white/60 shadow-sm" }, icon("logo", "icon-lg")),
+    h("span", { className: "app-title" }, "WDL"));
 }
 
 function namespaceSwitcher(ns) {
   const list = h("datalist", { id: "ns-options" },
     (state.namespaces ?? []).map((entry) => h("option", { value: entry.name })));
-  const box = input({
-    type: "search",
-    list: "ns-options",
-    value: ns ?? "",
-    placeholder: "Namespace",
-    "aria-label": "Namespace",
-    className: "input mono",
-  });
+  const box = input({ type: "search", list: "ns-options", value: ns ?? "", className: "input font-mono" });
   const go = () => {
     const next = box.value.trim();
     if (next && next !== ns) location.hash = nsHash(next);
   };
   box.addEventListener("change", go);
   box.addEventListener("keydown", (event) => { if (event.key === "Enter") go(); });
-  return h("div", { className: "ns-switch" }, box, list);
+  return h("div", null, field("Namespace", box), list);
+}
+
+function whoText() {
+  const p = principal();
+  return [p?.ns ? `${p.kind} · ${p.ns}` : p?.kind, state.whoami?.platformVersion].filter(Boolean).join(" · ");
 }
 
 function renderSidebar(route) {
@@ -387,14 +540,21 @@ function renderSidebar(route) {
   const global = [];
   if (isCrossNamespace()) global.push(navLink("Namespaces", "#/", route.page === "namespaces"));
   if (isOps()) global.push(navLink("Tokens", "#/tokens", route.page === "tokens"));
+  const reload = isOps()
+    ? h("button", { type: "button", className: "btn-ghost nav-item", onclick: () => reloadRoutes(reload) }, "Reload routes")
+    : null;
   fill($("sidebar-body"),
-    h("a", { className: "wordmark", href: "#/" }, "WDL"),
-    global.length ? h("nav", { className: "side-nav", "aria-label": "Platform" }, global) : null,
+    brand(),
+    global.length ? h("nav", { className: "nav-group", "aria-label": "Platform" }, global) : null,
     principal()?.ns ? null : namespaceSwitcher(route.ns),
-    ns ? h("nav", { className: "side-nav side-groups", "aria-label": `Namespace ${ns}` },
-      NS_SECTIONS.map((group) => h("div", { className: "side-nav" },
+    ns ? h("nav", { className: "nav-groups", "aria-label": `Namespace ${ns}` },
+      NS_SECTIONS.map((group) => h("div", { className: "nav-group" },
         group.map(([id, label]) => navLink(label, nsHash(ns, id), route.ns === ns && route.section === id)))))
-      : null);
+      : null,
+    h("div", { className: "sidebar-foot" },
+      h("p", { className: "who text-xs text-ink-muted" }, whoText()),
+      reload,
+      h("button", { type: "button", className: "btn-ghost nav-item", onclick: () => signOut() }, "Sign out")));
 }
 
 async function loadNamespaces() {
@@ -406,26 +566,19 @@ async function loadNamespaces() {
   }
 }
 
-function renderWho() {
-  const p = principal();
-  $("who").textContent = [p?.ns ? `${p.kind} · ${p.ns}` : p?.kind, state.whoami?.platformVersion]
-    .filter(Boolean).join(" · ");
-  $("reload").hidden = !isOps();
-}
-
 function renderSignIn(reason) {
   $("shell").hidden = true;
   if (dialog.open) dialog.close();
-  const token = input({ type: "password", name: "token", required: true, "aria-label": "Admin token", placeholder: "Admin token" });
-  const status = h("div");
-  if (reason) fill(status, h("p", { className: "error", role: "alert" }, reason));
+  const token = input({ type: "password", name: "token", required: true });
+  const status = h("div", { className: "status" });
+  if (reason) fill(status, h("p", { className: "error-text", role: "alert" }, reason));
   const submit = h("button", { type: "submit", className: "btn-solid" }, "Sign in");
   const form = h("form", {
     onsubmit: async (event) => {
       event.preventDefault();
       state.token = token.value.trim();
       if (!state.token) return;
-      await busy(submit, "Signing in…", async () => {
+      await busy(submit, async () => {
         try {
           state.whoami = await api("/whoami");
           writeToken(state.token);
@@ -435,14 +588,9 @@ function renderSignIn(reason) {
         }
       });
     },
-  }, token, submit, status);
+  }, field("Admin token", token), status, submit);
   const signin = $("signin");
-  fill(signin, h("div", { className: "glass-card signin-card" },
-    h("div", { className: "glass-tint" }),
-    h("div", { className: "glow-blob blob-a" }),
-    h("div", { className: "glow-blob blob-b" }),
-    h("div", { className: "glass-shine" }),
-    h("div", { className: "glass-body" }, h("span", { className: "wordmark" }, "WDL"), form)));
+  fill(signin, h("section", { className: "paper signin-card" }, brand("div"), form));
   signin.hidden = false;
   token.focus();
 }
@@ -450,28 +598,28 @@ function renderSignIn(reason) {
 async function reloadRoutes(btn) {
   const ok = await confirmAction({
     title: "Reload routes?",
-    body: h("p", null, "Rebuilds the declared-host gate and makes every gateway drop its route caches."),
+    body: consequence("Rebuilds the declared-host gate and makes every gateway drop its route caches."),
     action: "Reload",
   });
   if (!ok) return;
-  await busy(btn, "Reloading…", async () => {
+  await busy(btn, async () => {
     let reload;
     try {
       ({ reload } = await api("/reload", { method: "POST" }));
     } catch (err) {
       if (!err?.data?.reload) {
-        await notice("Reload failed", errorLine(err));
+        await infoDialog("Reload failed", errorText(err));
         return;
       }
       reload = err.data.reload;
     }
     const outcome = (result, detail) => {
-      if (!result) return "not run";
-      if (!result.ok) return result.error ? `failed: ${result.error}` : "failed";
-      return detail ? `ok · ${detail}` : "ok";
+      if (!result) return badge("Not run");
+      if (!result.ok) return [badge("Failed", "danger"), result.error ? ` ${result.error}` : null];
+      return [badge("OK", "ok"), detail ? ` ${detail}` : null];
     };
     const { declarations: d, routes, patterns } = reload;
-    await notice(reload.ok ? "Routes reloaded" : "Reload incomplete", facts([
+    await infoDialog(reload.ok ? "Routes reloaded" : "Reload incomplete", facts([
       ["Host declarations", outcome(d, d?.ok && `${d.declaredHosts} hosts, ${d.declarationKeysRemoved} stale keys removed`)],
       ["Route flush", outcome(routes, routes?.receivers !== undefined && `${routes.receivers} receivers`)],
       ["Pattern flush", outcome(patterns, patterns?.receivers !== undefined && `${patterns.receivers} receivers`)],
@@ -497,10 +645,14 @@ function stopTail() {
   state.tail = null;
 }
 
-async function route() {
+// Navigation shows the new view at once, header first. A refresh (`keep`)
+// leaves the current view up, dimmed, until the new one has its data.
+async function route({ keep = false } = {}) {
   stopTail();
-  if (dialog.open) dialog.close();
-  setDrawer(false);
+  if (!keep) {
+    if (dialog.open) dialog.close();
+    setDrawer(false);
+  }
   if (!state.token) {
     renderSignIn();
     return;
@@ -521,31 +673,31 @@ async function route() {
   }
   $("signin").hidden = true;
   $("shell").hidden = false;
-  renderWho();
   state.renderId += 1;
   const renderId = state.renderId;
-  const view = $("view");
-  fill(view);
   await loadNamespaces();
   if (!isCurrent(renderId)) return;
   renderSidebar(current);
+  const view = h("div", { className: "view", id: "view" });
+  state.swap = keep ? { renderId, view } : null;
+  if (!keep) $("view").replaceWith(view);
   const render = current.page === "ns" ? VIEWS[current.section] : VIEWS[current.page];
-  if (!render) {
-    fill(view, pageHead(["Not found"]));
-    return;
-  }
-  render({ ...current, view, renderId });
+  if (render) render({ ...current, view, renderId });
+  else showView(view, pageHead(["Not found"]));
+  // A view with nothing to load settles here.
+  setTimeout(() => settle(renderId));
+}
+
+function refreshView() {
+  return route({ keep: true });
 }
 
 function boot() {
-  $("sign-out").addEventListener("click", () => signOut());
-  $("reload").addEventListener("click", (event) => reloadRoutes(event.currentTarget));
-  $("menu").addEventListener("click", () => setDrawer(!$("sidebar").classList.contains("open")));
   $("scrim").addEventListener("click", () => setDrawer(false));
   addEventListener("keydown", (event) => {
     if (event.key === "Escape" && $("sidebar").classList.contains("open")) setDrawer(false);
   });
-  addEventListener("hashchange", route);
+  addEventListener("hashchange", () => route());
   route();
 }
 
