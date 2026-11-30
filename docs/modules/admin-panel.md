@@ -30,12 +30,24 @@ The panel is the optional `__system__` worker `system-workers/admin-panel/`:
   Overview, and `#/ns/<ns>/workers/<name>/<section>` scrolls the worker page to that
   section.
 
-The page follows the Frost design language, translated to plain CSS: the Frost token
-values the page uses are `:root` custom properties named after Frost's semantic tokens,
-and the component classes it uses are copied from Frost's `components.css`. It is light
-only, uses no status colors, and shows errors as ink text. The layout is a full-width
-dashboard with a left sidebar, which becomes a drawer below 1024px; page surfaces go
-edge to edge below 640px, and wide tables scroll inside their own container.
+The page follows the Frost design language in dashboard mode, translated to plain CSS:
+the inline style copies Frost's tokens for both themes, its component classes, and its
+terminal palette value for value, then adds the panel layout. It follows
+`prefers-color-scheme` unless `<html>` carries `data-theme="light"` or
+`data-theme="dark"`; the page itself sets no theme. Font families are named but not
+loaded, so under the CSP they fall back to system fonts. Status colors mark state:
+active versions, set credentials, and applied migrations are ok; partial data, pending
+migrations, and missing credentials are warn; failures and destructive actions are
+danger. A failed view load is a page-wide notice, a failed section read or row action is
+error text under its block, a change that worked but shows no visible effect is
+confirmed by a toast, and an unavailable value is a faint `–`. The D1 SQL editor, the
+log tail, KV values, and JSON output sit on Frost's terminal surface, dark in both
+themes. While the current view has reads in flight the page is busy: content dims and
+the refresh icon spins. Refresh, and the reload after a change, keep the current view on
+screen until the new render has its data; a newer render always replaces an older one.
+The layout is a full-width dashboard with a left sidebar, which becomes a drawer below
+1024px; page surfaces go edge to edge below 640px, and wide tables scroll inside their
+own container.
 
 The page signs in through `GET /whoami` and keeps the token in `sessionStorage`, so it
 is scoped to the tab and cleared when the tab closes. The `whoami` principal decides the
@@ -68,20 +80,21 @@ database also requires typing its name. An issued token's plaintext is shown onc
 dialog with a copy action. Promoting or deleting a version reloads the whole worker
 page, since configuration and Durable Objects follow the active version.
 
-The Overview is a Frost stat row with one count per resource family, each linking to its
-section. Counts load in parallel; a family whose read fails shows a faint `-` with the
-error in its tooltip. Durable Object classes and cron triggers come from the active
-versions' configurations, read at most six at a time (the Cron and Durable Objects views
-share that cap), so either count is unavailable when any active configuration cannot be
-read. The worker page's Config section shows the active version (or the newest retained
-version when none is active) and offers every retained version. For a non-active
-version it compares against the active one: differing fields and rows are bold, rows
-only the active version has are struck through, and the section head counts the
-differences. Binding targets link to the D1 database, R2 bucket, KV namespace, queue,
-Durable Object section, or service worker they name. Its Durable Objects section
-appears only when the active version binds a class, and pages the best-effort object
-registry with the Control cursor. Reads assembled from active bundles (`/kv`, `/queues`)
-retry once on 503 `active_bundles_changed`.
+The Overview is a set of Frost stat rows with one count per resource family, each label
+linking to its section. Counts load in parallel; a family whose read fails shows a faint
+`–` with the error in its tooltip, and a notice names every unavailable family. Durable
+Object classes and cron triggers come from the active versions' configurations, read at
+most six at a time (the Cron and Durable Objects views share that cap), so either count
+is unavailable when any active configuration cannot be read. The worker page's Config
+section shows the active version (or the newest retained version when none is active)
+and offers every retained version. For a non-active version it compares against the
+active one: differing fields and rows are bold, rows only the active version has are
+struck through, and the section head counts the differences. Binding targets link to the
+D1 database, R2 bucket, KV namespace, queue, Durable Object section, or service worker
+they name. Its Durable Objects section appears only when the active version binds a
+class, and pages the best-effort object registry with the Control cursor. Reads
+assembled from active bundles (`/kv`, `/queues`) retry once on 503
+`active_bundles_changed`.
 
 The D1 console sends the SQL, the mode (`all`, `raw`, `run`, or `exec`), and optional
 JSON params, and renders object or column/row results as a table. Migration status

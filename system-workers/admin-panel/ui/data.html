@@ -9,37 +9,35 @@ const d1Hash = (ns, name) => `#/ns/${enc(ns)}/d1${name === undefined ? "" : `/${
 VIEWS.d1 = (route) => (route.rest[0] ? renderDatabase(route, route.rest[0]) : renderDatabases(route));
 
 async function renderDatabases({ ns, view, renderId }) {
-  const body = h("div", null, loading());
-  fill(view, pageHead(["D1"], button("Refresh", () => renderDatabases({ ns, view, renderId }))), body);
-  let databases;
-  try {
-    ({ databases } = await api(d1Path(ns)));
-  } catch (err) {
-    if (isCurrent(renderId)) showError(body, err);
-    return;
-  }
-  if (!isCurrent(renderId)) return;
+  const body = content();
   const create = button("New database", async () => {
-    const name = input({ required: true, "aria-label": "Database name", className: "input mono" });
+    const name = input({ required: true, className: "input font-mono" });
     const created = await openDialog({
       title: `New D1 database in ${ns}`,
       content: [field("Name", name)],
       submit: "Create",
-      busyLabel: "Creating…",
       onSubmit: () => api(d1Path(ns), { method: "POST", body: { databaseName: name.value.trim() } }),
     });
     if (created) location.hash = d1Hash(ns, created.databaseName);
   });
+  showView(view, pageHead(["D1"], create), body);
+  let databases;
+  try {
+    ({ databases } = await api(d1Path(ns)));
+  } catch (err) {
+    if (isCurrent(renderId)) fill(body, failure(err));
+    return;
+  }
+  if (!isCurrent(renderId)) return;
   const rows = databases.map((db) => h("tr", null,
-    h("th", { scope: "row", className: "mono" }, h("a", { className: "link", href: d1Hash(ns, db.databaseName) }, db.databaseName)),
-    cell(db.databaseId, "mono muted"),
+    h("td", null, rowLink(db.databaseName, d1Hash(ns, db.databaseName))),
+    cell(db.databaseId, "font-mono text-ink-muted"),
     cell(formatTime(db.createdAt))));
   fill(body, tableBlock({
     label: "D1 databases",
     columns: [{ label: "Database" }, { label: "ID" }, { label: "Created" }],
     rows,
     empty: "No databases",
-    action: create,
   }));
 }
 
@@ -47,13 +45,13 @@ async function renderDatabases({ ns, view, renderId }) {
 const DATABASE_SECTIONS = [renderConsole, renderMigrations];
 
 async function renderDatabase({ ns, view, renderId }, name) {
-  const remove = button("Delete database", () => deleteDatabase(ns, name));
-  const summary = h("div");
-  fill(view, 
-    pageHead([["D1", d1Hash(ns)], h("span", { className: "mono" }, name)], remove),
+  const remove = button("Delete database", () => deleteDatabase(ns, name), { danger: true });
+  const summary = content();
+  showView(view,
+    pageHead([["D1", d1Hash(ns)], h("span", { className: "font-mono" }, name)], remove),
     summary,
-    ...DATABASE_SECTIONS.map((section) => {
-      const slot = h("div");
+    DATABASE_SECTIONS.map((section) => {
+      const slot = content();
       section({ ns, name, slot, renderId });
       return slot;
     }));
@@ -62,19 +60,19 @@ async function renderDatabase({ ns, view, renderId }, name) {
     if (!isCurrent(renderId)) return;
     const db = databases.find((d) => d.databaseName === name || d.databaseId === name);
     fill(summary, db
-      ? block(null, facts([["ID", h("span", { className: "mono" }, db.databaseId)], ["Created", formatTime(db.createdAt)], ["Updated", formatTime(db.updatedAt)]]))
-      : block(null, errorLine(new ApiError(404, "d1_database_not_found", "D1 database not found"))));
+      ? block(null, facts([["ID", h("span", { className: "font-mono" }, db.databaseId)], ["Created", formatTime(db.createdAt)], ["Updated", formatTime(db.updatedAt)]]))
+      : failure(new ApiError(404, "d1_database_not_found", "D1 database not found")));
   } catch (err) {
-    if (isCurrent(renderId)) fill(summary, block(null, errorLine(err)));
+    if (isCurrent(renderId)) fill(summary, failure(err));
   }
 }
 
 async function deleteDatabase(ns, name) {
   const deleted = await openDialog({
     title: `Delete database ${name}?`,
-    content: [h("p", null, "All of its data is deleted. Workers that bind it start failing their queries.")],
+    content: [consequence("All of its data is deleted. Workers that bind it start failing their queries.")],
     submit: "Delete",
-    busyLabel: "Deleting…",
+    danger: true,
     typeToConfirm: name,
     onSubmit: async () => {
       await api(`${d1Path(ns)}/${enc(name)}`, { method: "DELETE" });
@@ -93,49 +91,60 @@ const D1_MODES = [
 
 function renderConsole({ ns, name, slot }) {
   const sql = h("textarea", {
-    className: "input",
+    className: "bg-terminal text-on-terminal font-mono text-sm rounded-xl p-4 console-sql",
     rows: 6,
     spellcheck: false,
     placeholder: "SELECT * FROM sqlite_master",
     "aria-label": "SQL",
   });
-  const mode = h("select", { className: "input", "aria-label": "Mode" },
-    D1_MODES.map(([value, help]) => h("option", { value, title: help }, value)));
-  const params = input({ placeholder: "Params, JSON array", "aria-label": "Params as a JSON array", className: "input mono grow" });
+  const params = input({ placeholder: "Params, JSON array", "aria-label": "Params as a JSON array", className: "input font-mono grow" });
+  let mode = D1_MODES[0][0];
+  const modes = h("div", { className: "segmented", role: "group", "aria-label": "Mode" },
+    D1_MODES.map(([value, help]) => h("button", {
+      type: "button",
+      className: "segmented-item font-mono",
+      title: help,
+      "data-mode": value,
+      "aria-pressed": String(value === mode),
+      onclick: () => {
+        mode = value;
+        for (const item of modes.children) item.setAttribute("aria-pressed", String(item.dataset.mode === mode));
+        params.disabled = mode === "exec";
+      },
+    }, value)));
   const run = h("button", { type: "submit", className: "btn-solid", title: "Ctrl+Enter" }, "Run");
-  const output = h("div");
-  mode.addEventListener("change", () => {
-    params.disabled = mode.value === "exec";
-    mode.title = D1_MODES.find(([value]) => value === mode.value)[1];
-  });
-  mode.title = D1_MODES[0][1];
+  const output = content();
 
   const form = h("form", {
-    className: "block-body",
+    className: "paper card",
+    "aria-label": "SQL console",
     onsubmit: async (event) => {
       event.preventDefault();
       if (!sql.value.trim()) return;
-      const body = { sql: sql.value, mode: mode.value };
-      if (mode.value !== "exec" && params.value.trim()) {
+      const body = { sql: sql.value, mode };
+      if (mode !== "exec" && params.value.trim()) {
         try {
           body.params = JSON.parse(params.value);
         } catch {
-          fill(output, errorLine(new Error("Params must be a JSON array")));
+          params.setAttribute("aria-invalid", "true");
+          fill(output, errorText(new Error("Params must be a JSON array")));
           return;
         }
       }
-      await busy(run, "Running…", async () => {
+      params.removeAttribute("aria-invalid");
+      await busy(run, async () => {
         try {
           const response = await api(`${d1Path(ns)}/${enc(name)}/query`, { method: "POST", body });
-          fill(output, ...queryResult(response.result));
+          fill(output, queryResult(response.result));
         } catch (err) {
-          fill(output, errorLine(err));
+          fill(output, errorText(err));
         }
       });
     },
   },
+  cardHead("Console"),
   sql,
-  h("div", { className: "inline-form" }, mode, params, run),
+  h("div", { className: "controls" }, modes, params, run),
   output);
   sql.addEventListener("keydown", (event) => {
     if (event.key === "Enter" && (event.ctrlKey || event.metaKey)) {
@@ -143,26 +152,25 @@ function renderConsole({ ns, name, slot }) {
       form.requestSubmit();
     }
   });
-  fill(slot, h("section", { className: "paper block", "aria-label": "SQL console" },
-    h("div", { className: "block-head" }, h("h2", null, "Console")), form));
+  fill(slot, form);
 }
 
 function sqlValue(value) {
-  if (value === null || value === undefined) return h("td", { className: "null" }, "NULL");
+  if (value === null || value === undefined) return h("td", { className: "font-mono text-ink-faint" }, "NULL");
   const text = typeof value === "object" ? JSON.stringify(value) : String(value);
-  return h("td", { className: typeof value === "number" ? "num clip" : "clip", title: text.length > 40 ? text : undefined }, text);
+  return h("td", {
+    className: typeof value === "number" ? "font-mono text-right cell-clip" : "font-mono cell-clip",
+    title: text.length > 40 ? text : undefined,
+  }, text);
 }
 
 function rowsTable(columns, rows) {
-  return h("div", { className: "table-scroll result", tabIndex: 0 },
-    h("table", { className: "data mono" },
-      h("thead", null, h("tr", null, columns.map((c) => h("th", { scope: "col" }, c)))),
-      h("tbody", null, rows.map((row) => h("tr", null, row.map(sqlValue))))));
+  return dataTable(columns.map((label) => ({ label })), rows.map((row) => h("tr", null, row.map(sqlValue))));
 }
 
 function metaLine(parts) {
   const text = parts.filter((part) => part !== null && part !== undefined && part !== "").join(" · ");
-  return text ? h("p", { className: "muted" }, text) : null;
+  return text ? h("p", { className: "text-ink-muted" }, text) : null;
 }
 
 // Renders what /query returns for each mode: object rows (all/run), the raw
@@ -209,33 +217,32 @@ async function localMigrations(files) {
   })));
 }
 
+const MIGRATION_STATES = { applied: "ok", pending: "warn", drifted: "danger" };
+
 async function renderMigrations({ ns, name, slot, renderId }) {
-  fill(slot, block("Migrations", loading()));
   const path = `${d1Path(ns)}/${enc(name)}/migrations`;
   let migrations;
   try {
     ({ migrations } = await api(path));
   } catch (err) {
-    if (isCurrent(renderId)) fill(slot, block("Migrations", errorLine(err)));
+    if (isCurrent(renderId)) fill(slot, block("Migrations", errorText(err)));
     return;
   }
   if (!isCurrent(renderId)) return;
   const status = h("div", { className: "status" });
   const picker = h("input", { type: "file", multiple: true, accept: ".sql", hidden: true });
-  const check = button("Check files…", () => picker.click(), { title: "Compare local .sql migration files with what is applied" });
+  const check = button("Check files…", () => picker.click(), { kind: "ghost", title: "Compare local .sql migration files with what is applied" });
   picker.addEventListener("change", async () => {
     if (picker.files.length === 0) return;
-    await busy(check, "Checking…", async () => {
+    await busy(check, async () => {
       try {
         const result = await api(`${path}/status`, { method: "POST", body: { migrations: await localMigrations(picker.files) } });
-        fill(status, 
+        fill(status,
           metaLine([`${result.applied} applied`, `${result.pending} pending`, `${result.drifted} drifted`]),
-          h("div", { className: "table-scroll", tabIndex: 0 }, h("table", { className: "data" },
-            h("thead", null, h("tr", null, ["File", "State", "Applied"].map((c) => h("th", { scope: "col" }, c)))),
-            h("tbody", null, result.migrations.map((m) => h("tr", null,
-              h("th", { scope: "row", className: "mono" }, m.id),
-              cell(m.state, m.state === "applied" ? "faint" : ""),
-              cell(formatTime(m.appliedAt))))))));
+          dataTable([{ label: "File" }, { label: "State" }, { label: "Applied" }], result.migrations.map((m) => h("tr", null,
+            cell(m.id, "font-mono"),
+            h("td", null, badge(m.state, MIGRATION_STATES[m.state])),
+            cell(formatTime(m.appliedAt))))));
       } catch (err) {
         showError(status, err);
       } finally {
@@ -244,15 +251,15 @@ async function renderMigrations({ ns, name, slot, renderId }) {
     });
   });
   const rows = migrations.map((m) => h("tr", null,
-    h("th", { scope: "row", className: "mono" }, m.id),
-    cell(m.checksum ? m.checksum.slice(0, 12) : "", "mono muted"),
+    cell(m.id, "font-mono"),
+    cell(m.checksum ? m.checksum.slice(0, 12) : "", "font-mono text-ink-muted"),
     cell(formatTime(m.appliedAt))));
   fill(slot, tableBlock({
     title: "Migrations",
     columns: [{ label: "Applied migration" }, { label: "Checksum" }, { label: "Applied" }],
     rows,
     empty: "No migrations applied",
-    action: h("span", null, check, picker),
+    action: [check, picker],
     status,
   }));
 }
@@ -269,11 +276,10 @@ VIEWS.r2 = (route) => (route.rest[0] ? renderBucket(route, route.rest[0], route.
 // A table whose rows arrive in cursor pages; "More" appends the next one.
 // Control may return an empty page with a cursor, so the first load follows
 // the cursor until it has rows or none is left.
-function pagedTable({ label, title, columns, empty, fetchPage, rowsFor, renderId }) {
-  const slot = h("div", null, loading());
-  const status = h("div", { className: "status" });
-  const more = button("More", () => busy(more, "Loading…", () => load(cursor)));
-  const footer = h("div", { className: "more" }, more);
+function pagedTable({ label, title, columns, empty, fetchPage, rowsFor, renderId, status = h("div", { className: "status" }) }) {
+  const slot = content();
+  const more = button("More", () => busy(more, () => load(cursor)), { kind: "ghost" });
+  const footer = h("div", null, more);
   let cursor = null;
   let tbody = null;
 
@@ -290,7 +296,7 @@ function pagedTable({ label, title, columns, empty, fetchPage, rowsFor, renderId
     } catch (err) {
       if (!isCurrent(renderId)) return;
       if (tbody) showError(status, err);
-      else fill(slot, block(title ?? null, errorLine(err)));
+      else fill(slot, title ? block(title, errorText(err)) : failure(err));
       return;
     }
     cursor = next;
@@ -309,33 +315,32 @@ function pagedTable({ label, title, columns, empty, fetchPage, rowsFor, renderId
 }
 
 function renderBuckets({ ns, view, renderId }) {
-  fill(view, pageHead(["R2"]), pagedTable({
+  showView(view, pageHead(["R2"]), pagedTable({
     label: "R2 buckets",
     columns: [{ label: "Bucket" }],
     empty: "No buckets",
     renderId,
     fetchPage: (cursor) => api(`${r2Path(ns)}${cursor ? `?cursor=${enc(cursor)}` : ""}`),
-    rowsFor: (page) => page.buckets.map((b) => h("tr", null,
-      h("th", { scope: "row", className: "mono" }, h("a", { className: "link", href: r2Hash(ns, b.name) }, b.name)))),
+    rowsFor: (page) => page.buckets.map((b) => h("tr", null, h("td", null, rowLink(b.name, r2Hash(ns, b.name))))),
   }));
 }
 
 function renderBucket({ ns, view, renderId }, bucket, prefix) {
   const folders = prefix.split("/").filter(Boolean);
-  const crumbs = [["R2", r2Hash(ns)], prefix ? [bucket, r2Hash(ns, bucket)] : h("span", { className: "mono" }, bucket)];
+  const crumbs = [["R2", r2Hash(ns)], prefix ? [bucket, r2Hash(ns, bucket)] : h("span", { className: "font-mono" }, bucket)];
   folders.forEach((part, index) => {
     const label = `${part}/`;
     crumbs.push(index === folders.length - 1
-      ? h("span", { className: "mono" }, label)
+      ? h("span", { className: "font-mono" }, label)
       : [label, r2Hash(ns, bucket, `${folders.slice(0, index + 1).join("/")}/`)]);
   });
-  const reload = () => renderBucket({ ns, view, renderId }, bucket, prefix);
-  const status = h("div");
-  fill(view, pageHead(crumbs, button("Refresh", reload)), status, pagedTable({
+  const status = h("div", { className: "status" });
+  showView(view, pageHead(crumbs), pagedTable({
     label: "Objects",
     columns: [{ label: "Name" }, { label: "Size", num: true }, { label: "Uploaded" }, {}],
     empty: prefix ? "No objects under this prefix" : "No objects",
     renderId,
+    status,
     fetchPage: (cursor) => {
       const query = new URLSearchParams({ prefix, delimiter: "/" });
       if (cursor) query.set("cursor", cursor);
@@ -343,41 +348,42 @@ function renderBucket({ ns, view, renderId }, bucket, prefix) {
     },
     rowsFor: (page) => [
       ...(page.delimitedPrefixes ?? []).map((p) => h("tr", null,
-        h("th", { scope: "row", className: "mono" }, h("a", { className: "link", href: r2Hash(ns, bucket, p) }, p.slice(prefix.length))),
+        h("td", null, rowLink(p.slice(prefix.length), r2Hash(ns, bucket, p))),
         cell(""), cell(""), cell(""))),
-      ...page.objects.map((object) => objectRow(ns, bucket, prefix, object, status, reload)),
+      ...page.objects.map((object) => objectRow(ns, bucket, prefix, object, status)),
     ],
   }));
 }
 
-function objectRow(ns, bucket, prefix, object, status, reload) {
-  const info = button("Info", () => busy(info, "Loading…", () => showObjectInfo(ns, bucket, object.key)));
-  const download = button("Download", () => busy(download, "Downloading…", async () => {
+function objectRow(ns, bucket, prefix, object, status) {
+  const info = rowButton("Info", () => busy(info, () => showObjectInfo(ns, bucket, object.key)));
+  const download = rowButton("Download", () => busy(download, async () => {
     try {
       await downloadObject(ns, bucket, object.key);
     } catch (err) {
       showError(status, err);
     }
   }));
-  const remove = button("Delete", async () => {
+  const remove = rowButton("Delete", async () => {
     const ok = await confirmAction({
       title: "Delete object?",
-      body: facts([["Bucket", bucket], ["Key", h("span", { className: "mono" }, object.key)]]),
+      body: facts([["Bucket", bucket], ["Key", h("span", { className: "font-mono" }, object.key)]]),
       action: "Delete",
+      danger: true,
     });
     if (!ok) return;
-    await busy(remove, "Deleting…", async () => {
+    await busy(remove, async () => {
       try {
         await api(objectPath(ns, bucket, object.key), { method: "DELETE" });
-        await reload();
+        await refreshView();
       } catch (err) {
         showError(status, err);
       }
     });
-  });
+  }, { danger: true });
   return h("tr", null,
-    h("th", { scope: "row", className: "mono" }, object.key.slice(prefix.length)),
-    h("td", { className: "num", title: `${object.size} bytes` }, formatBytes(object.size)),
+    cell(object.key.slice(prefix.length), "font-mono"),
+    h("td", { className: "text-right", title: `${object.size} bytes` }, formatBytes(object.size)),
     cell(formatTime(object.uploaded)),
     actionsCell(info, download, remove));
 }
@@ -398,11 +404,11 @@ async function showObjectInfo(ns, bucket, key) {
   const response = await apiFetch(objectPath(ns, bucket, key), { method: "HEAD", accept: "*/*" });
   if (!response.ok) {
     // HEAD carries no error body, so the status is all there is.
-    await notice("Object metadata", errorLine(new ApiError(response.status, `http_${response.status}`,
+    await infoDialog("Object metadata", errorText(new ApiError(response.status, `http_${response.status}`,
       response.status === 404 ? "Object not found" : response.statusText || `HTTP ${response.status}`)));
     return;
   }
-  const entries = [["Key", h("span", { className: "mono" }, key)]];
+  const entries = [["Key", h("span", { className: "font-mono" }, key)]];
   for (const [header, label] of OBJECT_HEADERS) {
     const value = response.headers.get(header);
     if (value === null) continue;
@@ -411,7 +417,7 @@ async function showObjectInfo(ns, bucket, key) {
   for (const [header, value] of response.headers) {
     if (header.startsWith("x-amz-meta-")) entries.push([header.slice("x-amz-meta-".length), value]);
   }
-  await notice("Object metadata", facts(entries));
+  await infoDialog("Object metadata", facts(entries));
 }
 
 async function downloadObject(ns, bucket, key) {

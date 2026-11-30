@@ -14,23 +14,23 @@ VIEWS.workers = (route) =>
   (route.rest[0] ? renderWorker(route, route.rest[0], route.rest[1]) : renderWorkerList(route));
 
 async function renderWorkerList({ ns, view, renderId }) {
-  const body = h("div", null, loading());
-  const refresh = button("Refresh", () => renderWorkerList({ ns, view, renderId }));
-  fill(view, pageHead(["Workers"], refresh), body);
+  const body = content();
+  showView(view, pageHead(["Workers"]), body);
   let workers;
   try {
     ({ workers } = await api(`${nsPath(ns)}/workers`));
   } catch (err) {
-    if (isCurrent(renderId)) showError(body, err);
+    if (isCurrent(renderId)) fill(body, failure(err));
     return;
   }
   if (!isCurrent(renderId)) return;
+  const yesNo = (value) => cell(value ? "yes" : "no", value ? "" : "text-ink-muted");
   const rows = workers.map((worker) => h("tr", null,
-    h("th", { scope: "row", className: "mono" }, h("a", { className: "link", href: workerHash(ns, worker.name) }, worker.name)),
-    cell(worker.activeVersion ?? "inactive", worker.activeVersion ? "mono" : "faint"),
-    countCell(worker.versionCount),
-    cell(worker.hasSecrets ? "yes" : "no", worker.hasSecrets ? "" : "faint"),
-    cell(worker.hasWorkflowDefs ? "yes" : "no", worker.hasWorkflowDefs ? "" : "faint")));
+    h("td", null, rowLink(worker.name, workerHash(ns, worker.name))),
+    worker.activeVersion ? cell(worker.activeVersion, "font-mono") : h("td", null, badge("Inactive")),
+    numCell(worker.versionCount),
+    yesNo(worker.hasSecrets),
+    yesNo(worker.hasWorkflowDefs)));
   fill(body, tableBlock({
     label: "Workers",
     columns: [{ label: "Worker" }, { label: "Active" }, { label: "Versions", num: true }, { label: "Secrets" }, { label: "Workflows" }],
@@ -40,8 +40,8 @@ async function renderWorkerList({ ns, view, renderId }) {
 }
 
 // Sections of the worker page, top to bottom, keyed by the id that
-// `#/ns/<ns>/workers/<name>/<id>` scrolls to. Each renders into its own block
-// and reloads only itself, except that a version change reloads the page.
+// `#/ns/<ns>/workers/<name>/<id>` scrolls to. Each renders into its own slot;
+// a change anywhere refreshes the whole page.
 const WORKER_SECTIONS = [
   ["versions", renderVersions],
   ["config", renderConfig],
@@ -51,15 +51,14 @@ const WORKER_SECTIONS = [
 
 function renderWorker(route, name, focus) {
   const { ns, view, renderId } = route;
-  const reloadPage = () => renderWorker(route, name);
-  const remove = button("Delete worker", () => deleteWorker(ns, name, remove));
-  fill(view,
-    pageHead([["Workers", nsHash(ns, "workers")], h("span", { className: "mono" }, name)],
+  const remove = button("Delete worker", () => deleteWorker(ns, name, remove), { danger: true });
+  showView(view,
+    pageHead([["Workers", nsHash(ns, "workers")], h("span", { className: "font-mono" }, name)],
       linkButton("Tail logs", `${nsHash(ns, "logs")}/${enc(name)}`),
       remove),
-    ...WORKER_SECTIONS.map(([id, section]) => {
-      const slot = h("div", { "data-section": id });
-      const rendered = section({ ns, name, slot, renderId, reloadPage });
+    WORKER_SECTIONS.map(([id, section]) => {
+      const slot = content({ "data-section": id });
+      const rendered = section({ ns, name, slot, renderId });
       if (id === focus) {
         rendered.then(() => { if (isCurrent(renderId) && slot.firstChild) slot.scrollIntoView(); });
       }
@@ -67,13 +66,12 @@ function renderWorker(route, name, focus) {
     }));
 }
 
-async function renderVersions({ ns, name, slot, renderId, reloadPage }) {
-  fill(slot, block("Versions", loading()));
+async function renderVersions({ ns, name, slot, renderId }) {
   let versions;
   try {
     ({ versions } = await api(`${workerPath(ns, name)}/versions`));
   } catch (err) {
-    if (isCurrent(renderId)) fill(slot, block("Versions", errorLine(err)));
+    if (isCurrent(renderId)) fill(slot, block("Versions", errorText(err)));
     return;
   }
   if (!isCurrent(renderId)) return;
@@ -81,41 +79,42 @@ async function renderVersions({ ns, name, slot, renderId, reloadPage }) {
   const active = versions.find((v) => v.active)?.version ?? null;
 
   const rows = versions.toReversed().map(({ version, active: isActive }) => {
-    const promote = button("Promote", async () => {
+    const promote = rowButton("Promote", async () => {
       const ok = await confirmAction({
         title: `Promote ${name} to ${version}?`,
         body: facts([["Namespace", ns], ["Active", active ?? "none"], ["New", version]]),
         action: "Promote",
       });
       if (!ok) return;
-      await busy(promote, "Promoting…", async () => {
+      await busy(promote, async () => {
         try {
           await api(`${workerPath(ns, name)}/promote`, { method: "POST", body: { version } });
-          await reloadPage();
+          await refreshView();
         } catch (err) {
           showError(status, err);
         }
       });
     });
-    const remove = button("Delete", async () => {
+    const remove = rowButton("Delete", async () => {
       const ok = await confirmAction({
         title: `Delete ${name} ${version}?`,
-        body: h("p", null, "Callers and workflow instances that pin this version block the delete."),
+        body: consequence("Callers and workflow instances that pin this version block the delete."),
         action: "Delete",
+        danger: true,
       });
       if (!ok) return;
-      await busy(remove, "Deleting…", async () => {
+      await busy(remove, async () => {
         try {
           await api(versionPath(ns, name, version), { method: "DELETE" });
-          await reloadPage();
+          await refreshView();
         } catch (err) {
           showError(status, err);
         }
       });
-    });
+    }, { danger: true });
     return h("tr", null,
-      h("th", { scope: "row", className: "mono" }, version),
-      cell(isActive ? "active" : "", isActive ? "" : "faint"),
+      cell(version, "font-mono"),
+      h("td", null, isActive ? badge("Active", "ok") : null),
       isActive ? cell("") : actionsCell(promote, remove));
   });
   fill(slot, tableBlock({
@@ -156,22 +155,21 @@ const CONFIG_FACTS = [
 ];
 
 function bindingTarget(ns, name, spec) {
-  const link = (text, href) => h("a", { className: "link", href }, text);
-  const muted = (text) => h("span", { className: "muted" }, text);
+  const muted = (text) => h("span", { className: "text-ink-muted" }, text);
   switch (spec?.type) {
     case "kv":
-      return link(spec.id, kvHash(ns, spec.id));
+      return rowLink(spec.id, kvHash(ns, spec.id));
     case "queue":
-      return [link(spec.id, nsHash(ns, "queues")),
+      return [rowLink(spec.id, nsHash(ns, "queues")),
         spec.deliveryDelaySeconds ? muted(` · ${spec.deliveryDelaySeconds} s delay`) : null];
     case "d1":
-      return link(spec.databaseName ?? spec.databaseId, d1Hash(ns, spec.databaseName ?? spec.databaseId));
+      return rowLink(spec.databaseName ?? spec.databaseId, d1Hash(ns, spec.databaseName ?? spec.databaseId));
     case "r2":
-      return link(spec.bucketName, r2Hash(ns, spec.bucketName));
+      return rowLink(spec.bucketName, r2Hash(ns, spec.bucketName));
     case "do":
-      return link(spec.className, workerHash(ns, name, "durable-objects"));
+      return rowLink(spec.className, workerHash(ns, name, "durable-objects"));
     case "service":
-      return [link(spec.ns && spec.ns !== ns ? `${spec.ns}/${spec.service}` : spec.service, workerHash(spec.ns ?? ns, spec.service)),
+      return [rowLink(spec.ns && spec.ns !== ns ? `${spec.ns}/${spec.service}` : spec.service, workerHash(spec.ns ?? ns, spec.service)),
         muted(` ${spec.version}${spec.entrypoint ? ` · ${spec.entrypoint}` : ""}`)];
     default: {
       const { type, ...rest } = spec ?? {};
@@ -187,25 +185,25 @@ const CONFIG_TABLES = [
     title: "Bindings",
     columns: ["Binding", "Type", "Target"],
     entries: (c) => Object.entries(c.bindings),
-    cells: (ns, name, binding, spec) => [binding, cell(spec?.type ?? ""), cell(bindingTarget(ns, name, spec), "mono")],
+    cells: (ns, name, binding, spec) => [binding, cell(spec?.type ?? ""), cell(bindingTarget(ns, name, spec), "font-mono")],
   },
   {
     title: "Vars",
     columns: ["Name", "Value"],
     entries: (c) => Object.entries(c.vars),
-    cells: (_ns, _name, key, value) => [key, cell(valueText(value), "mono wrap")],
+    cells: (_ns, _name, key, value) => [key, cell(valueText(value), "font-mono cell-wrap")],
   },
   {
     title: "Queue consumers",
     columns: ["Queue", "Batch size", "Batch timeout", "Retries", "Retry delay", "Dead letter"],
     entries: (c) => c.queueConsumers.map((q) => [q.queue, q]),
     cells: (ns, _name, queue, q) => [
-      h("a", { className: "link", href: nsHash(ns, "queues") }, queue),
-      cell(q.maxBatchSize, "num"),
-      cell(`${q.maxBatchTimeoutMs} ms`, "num"),
-      cell(q.maxRetries, "num"),
-      cell(q.retryDelaySeconds === undefined ? "" : `${q.retryDelaySeconds} s`, "num"),
-      cell(q.deadLetterQueue ?? "", "mono"),
+      rowLink(queue, nsHash(ns, "queues")),
+      numCell(q.maxBatchSize),
+      numCell(`${q.maxBatchTimeoutMs} ms`),
+      numCell(q.maxRetries),
+      numCell(q.retryDelaySeconds === undefined ? "" : `${q.retryDelaySeconds} s`),
+      cell(q.deadLetterQueue ?? "", "font-mono"),
     ],
   },
   {
@@ -214,16 +212,16 @@ const CONFIG_TABLES = [
     entries: (c) => c.exports.map((e) => [`${e.entrypoint}\n${e.as ?? ""}`, e]),
     cells: (_ns, _name, _key, e) => [
       e.entrypoint,
-      cell(e.as ?? "", "mono"),
-      cell((e.allowedCallers ?? []).join(", "), "mono wrap"),
-      cell((e.requiredCallerSecrets ?? []).join(", "), "mono wrap"),
+      cell(e.as ?? "", "font-mono"),
+      cell((e.allowedCallers ?? []).join(", "), "font-mono cell-wrap"),
+      cell((e.requiredCallerSecrets ?? []).join(", "), "font-mono cell-wrap"),
     ],
   },
   {
     title: "Workflows",
     columns: ["Workflow", "Class", "Binding"],
     entries: (c) => c.workflows.map((w) => [w.name, w]),
-    cells: (_ns, _name, workflow, w) => [workflow, cell(w.className ?? "", "mono"), cell(w.binding ?? "", "mono")],
+    cells: (_ns, _name, workflow, w) => [workflow, cell(w.className ?? "", "font-mono"), cell(w.binding ?? "", "font-mono")],
   },
   {
     title: "Modules",
@@ -234,26 +232,25 @@ const CONFIG_TABLES = [
 ];
 
 async function renderConfig({ ns, name, slot, renderId }) {
-  fill(slot, block("Config", loading()));
   let versions;
   try {
     ({ versions } = await api(`${workerPath(ns, name)}/versions`));
   } catch (err) {
-    if (isCurrent(renderId)) fill(slot, block("Config", errorLine(err)));
+    if (isCurrent(renderId)) fill(slot, block("Config", errorText(err)));
     return;
   }
   if (!isCurrent(renderId)) return;
   if (versions.length === 0) {
-    fill(slot, block("Config", h("p", { className: "muted" }, "No versions")));
+    fill(slot, block("Config", h("p", { className: "empty-state" }, "No versions")));
     return;
   }
   const active = versions.find((v) => v.active)?.version ?? null;
   const newestFirst = versions.toReversed();
-  const picker = h("select", { className: "input", "aria-label": "Version" },
+  const picker = h("select", { className: "input w-auto", "aria-label": "Version" },
     newestFirst.map(({ version, active: isActive }) => h("option", { value: version }, isActive ? `${version} · active` : version)));
   picker.value = active ?? newestFirst[0].version;
-  const summary = h("span", { className: "muted", role: "status" });
-  const head = h("div", { className: "block-head" }, h("h2", null, "Config"), h("div", { className: "toolbar" }, summary, picker));
+  const summary = h("span", { className: "text-ink-muted", role: "status" });
+  const head = cardHead("Config", summary, picker);
 
   const reads = new Map();
   const read = (version) => {
@@ -266,9 +263,9 @@ async function renderConfig({ ns, name, slot, renderId }) {
     return reads.get(version);
   };
 
+  // The shown config stays, dimmed with the page, until the picked one arrives.
   const show = async () => {
     const version = picker.value;
-    summary.textContent = "Loading…";
     try {
       const [config, base] = await Promise.all([read(version), active && version !== active ? read(active) : null]);
       if (!isCurrent(renderId) || picker.value !== version) return;
@@ -276,8 +273,7 @@ async function renderConfig({ ns, name, slot, renderId }) {
     } catch (err) {
       if (!isCurrent(renderId) || picker.value !== version) return;
       summary.textContent = "";
-      fill(slot, h("section", { className: "paper block", "aria-label": "Config" }, head,
-        h("div", { className: "block-body" }, errorLine(err))));
+      fill(slot, h("section", { className: "paper card", "aria-label": "Config" }, head, errorText(err)));
     }
   };
   picker.addEventListener("change", show);
@@ -290,8 +286,8 @@ async function renderConfig({ ns, name, slot, renderId }) {
 function configBlocks({ ns, name, config, base, head, summary }) {
   let differences = 0;
   const lineList = (lines, mono) => (lines.length
-    ? lines.map((line) => h("div", { className: mono ? "mono" : "" }, line))
-    : h("span", { className: "faint" }, "none"));
+    ? lines.map((line) => h("div", { className: mono ? "font-mono" : "" }, line))
+    : h("span", { className: "text-ink-faint" }, "none"));
 
   const dl = h("dl", { className: "facts" }, CONFIG_FACTS.flatMap(([label, mono, linesOf]) => {
     const lines = linesOf(config);
@@ -312,8 +308,7 @@ function configBlocks({ ns, name, config, base, head, summary }) {
     const baseEntries = base ? new Map(entries(base).map(([key, value]) => [key, stableJson(value)])) : null;
     const row = ([key, value], state, tip) => {
       const [first, ...rest] = cells(ns, name, key, value);
-      return h("tr", { className: state, title: tip },
-        h("th", { scope: "row", className: "mono" }, first), rest);
+      return h("tr", { className: state, title: tip }, cell(first, "font-mono"), rest);
     };
     const rows = own.map((entry) => {
       if (!baseEntries) return row(entry);
@@ -338,7 +333,7 @@ function configBlocks({ ns, name, config, base, head, summary }) {
       : `${differences} ${differences === 1 ? "difference" : "differences"} from ${base.version}`;
   summary.title = base && differences ? `Bold differs from ${base.version}; struck-through rows exist only in ${base.version}` : "";
   return [
-    h("section", { className: "paper block", "aria-label": "Config" }, head, h("div", { className: "block-body" }, dl)),
+    h("section", { className: "paper card", "aria-label": "Config" }, head, dl),
     ...tables,
   ];
 }
@@ -351,7 +346,7 @@ async function renderWorkerDurableObjects({ ns, name, slot, renderId }) {
   try {
     first = await api(path);
   } catch (err) {
-    if (isCurrent(renderId)) fill(slot, block("Durable Objects", errorLine(err)));
+    if (isCurrent(renderId)) fill(slot, block("Durable Objects", errorText(err)));
     return;
   }
   if (!isCurrent(renderId)) return;
@@ -362,9 +357,9 @@ async function renderWorkerDurableObjects({ ns, name, slot, renderId }) {
   let pending = first;
   fill(slot,
     block("Durable Objects", facts([
-      ["Storage", h("span", { className: "mono" }, first.storageId ?? "none")],
+      ["Storage", h("span", { className: "font-mono" }, first.storageId ?? "none")],
       ["Classes", first.classes.map((c) =>
-        h("div", { className: "mono" }, c.className, h("span", { className: "muted" }, ` ${c.binding}`)))],
+        h("div", { className: "font-mono" }, c.className, h("span", { className: "text-ink-muted" }, ` ${c.binding}`)))],
       ["Objects", h("span", { title: DO_COUNT_HELP }, first.objectCount)],
     ])),
     pagedTable({
@@ -382,75 +377,71 @@ async function renderWorkerDurableObjects({ ns, name, slot, renderId }) {
         return api(`${path}?cursor=${enc(cursor)}`);
       },
       rowsFor: (page) => page.objects.map((object) => h("tr", null,
-        h("td", { className: "mono" }, object.className),
-        h("th", { scope: "row", className: "mono wrap" }, object.objectName),
-        cell(object.shard, "num"))),
+        cell(object.className, "font-mono"),
+        cell(object.objectName, "font-mono cell-wrap"),
+        numCell(object.shard))),
     }));
 }
 
-// Worker-level and namespace-level secrets share one block shape. A worker
-// secret change deploys and promotes a new version; a namespace secret
-// change applies on each worker's next cold load.
-function secretsBlock({ title, keys, path, consequence, status, reload }) {
-  const setSecret = button("Set secret", async () => {
-    const key = input({ required: true, placeholder: "KEY", "aria-label": "Name", className: "input mono" });
-    const value = h("input", { className: "input", type: "password", autocomplete: "new-password", "aria-label": "Value" });
+// Worker-level and namespace-level secrets share one shape. A worker secret
+// change deploys and promotes a new version; a namespace secret change
+// applies on each worker's next cold load.
+function setSecretButton({ title, path, effect, kind }) {
+  return button("Set secret", async () => {
+    const key = input({ required: true, placeholder: "KEY", className: "input font-mono" });
+    const value = h("input", { className: "input", type: "password", autocomplete: "new-password" });
     const saved = await openDialog({
       title,
-      content: [field("Name", key), field("Value", value), h("p", { className: "muted" }, consequence)],
+      content: [field("Name", key), field("Value", value), consequence(effect)],
       submit: "Set",
-      busyLabel: "Saving…",
       onSubmit: async () => {
         await api(`${path}/${enc(key.value.trim())}`, { method: "PUT", body: { value: value.value } });
-        return true;
+        return key.value.trim();
       },
     });
-    if (saved) await reload();
-  });
-  const rows = keys.map((key) => {
-    const remove = button("Delete", async () => {
-      const ok = await confirmAction({ title: `Delete ${key}?`, body: h("p", null, consequence), action: "Delete" });
+    if (saved) {
+      toast(`${saved} saved.`);
+      await refreshView();
+    }
+  }, { kind });
+}
+
+function secretRows({ keys, path, effect, status }) {
+  return keys.map((key) => {
+    const remove = rowButton("Delete", async () => {
+      const ok = await confirmAction({ title: `Delete ${key}?`, body: consequence(effect), action: "Delete", danger: true });
       if (!ok) return;
-      await busy(remove, "Deleting…", async () => {
+      await busy(remove, async () => {
         try {
           await api(`${path}/${enc(key)}`, { method: "DELETE" });
-          await reload();
+          await refreshView();
         } catch (err) {
           showError(status, err);
         }
       });
-    });
-    return h("tr", null, h("th", { scope: "row", className: "mono" }, key), actionsCell(remove));
+    }, { danger: true });
+    return h("tr", null, cell(key, "font-mono"), actionsCell(remove));
   });
-  return { setSecret, rows };
 }
 
 async function renderWorkerSecrets({ ns, name, slot, renderId }) {
-  fill(slot, block("Secrets", loading()));
   const path = `${workerPath(ns, name)}/secrets`;
   let keys;
   try {
     ({ keys } = await api(path));
   } catch (err) {
-    if (isCurrent(renderId)) fill(slot, block("Secrets", errorLine(err)));
+    if (isCurrent(renderId)) fill(slot, block("Secrets", errorText(err)));
     return;
   }
   if (!isCurrent(renderId)) return;
   const status = h("div", { className: "status" });
-  const { setSecret, rows } = secretsBlock({
-    title: `Set a secret on ${name}`,
-    keys,
-    path,
-    consequence: "An active worker gets a new version, promoted at once.",
-    status,
-    reload: () => renderWorkerSecrets({ ns, name, slot, renderId }),
-  });
+  const effect = "An active worker gets a new version, promoted at once.";
   fill(slot, tableBlock({
     title: "Secrets",
     columns: [{ label: "Name" }, {}],
-    rows,
+    rows: secretRows({ keys, path, effect, status }),
     empty: "No secrets",
-    action: setSecret,
+    action: setSecretButton({ title: `Set a secret on ${name}`, path, effect, kind: "ghost" }),
     status,
   }));
 }
@@ -459,9 +450,9 @@ async function deleteWorker(ns, name, btn) {
   const path = `${workerPath(ns, name)}/delete`;
   let plan;
   try {
-    plan = await busy(btn, "Checking…", () => api(`${path}?dry_run=1`, { method: "POST" }));
+    plan = await busy(btn, () => api(`${path}?dry_run=1`, { method: "POST" }));
   } catch (err) {
-    await notice(`${name} cannot be deleted`, errorLine(err));
+    await infoDialog(`${name} cannot be deleted`, errorText(err));
     return;
   }
   const impact = facts([
@@ -478,18 +469,19 @@ async function deleteWorker(ns, name, btn) {
     ...(plan.workflowBlocker ? [plan.workflowBlocker.message ?? JSON.stringify(plan.workflowBlocker)] : []),
   ];
   if (reasons.length) {
-    await notice(`${name} cannot be deleted`, impact, h("ul", { className: "error" }, reasons.map((r) => h("li", null, r))));
+    await infoDialog(`${name} cannot be deleted`, impact,
+      h("ul", { className: "error-text", role: "alert" }, reasons.map((r) => h("li", null, r))));
     return;
   }
   if (plan.noop) {
-    await notice(`${name} has nothing left to delete`);
+    await infoDialog(`${name} has nothing left to delete`);
     return;
   }
   const deleted = await openDialog({
     title: `Delete ${name}?`,
     content: [impact],
     submit: "Delete",
-    busyLabel: "Deleting…",
+    danger: true,
     typeToConfirm: name,
     onSubmit: async () => {
       await api(path, { method: "POST" });
@@ -502,59 +494,51 @@ async function deleteWorker(ns, name, btn) {
 // --- namespace secrets and hosts --------------------------------------------
 
 VIEWS.secrets = async function renderSecrets({ ns, view, renderId }) {
-  const body = h("div", null, loading());
-  fill(view, pageHead(["Secrets"]), body);
+  const body = content();
   const path = `${nsPath(ns)}/secrets`;
+  const effect = "Workers pick it up on their next cold load. A worker secret with the same name wins.";
+  showView(view, pageHead(["Secrets"], setSecretButton({ title: `Set a namespace secret on ${ns}`, path, effect, kind: "glass" })), body);
   let keys;
   try {
     ({ keys } = await api(path));
   } catch (err) {
-    if (isCurrent(renderId)) showError(body, err);
+    if (isCurrent(renderId)) fill(body, failure(err));
     return;
   }
   if (!isCurrent(renderId)) return;
   const status = h("div", { className: "status" });
-  const { setSecret, rows } = secretsBlock({
-    title: `Set a namespace secret on ${ns}`,
-    keys,
-    path,
-    consequence: "Workers pick it up on their next cold load. A worker secret with the same name wins.",
-    status,
-    reload: () => renderSecrets({ ns, view, renderId }),
-  });
   fill(body, tableBlock({
     label: "Namespace secrets",
     columns: [{ label: "Name" }, {}],
-    rows,
+    rows: secretRows({ keys, path, effect, status }),
     empty: "No namespace secrets",
-    action: setSecret,
     status,
   }));
 };
 
 VIEWS.hosts = async function renderHosts({ ns, view, renderId }) {
-  const body = h("div", null, loading());
-  fill(view, pageHead(["Hosts"]), body);
+  const body = content();
+  showView(view, pageHead(["Hosts"]), body);
   let hosts;
   try {
     ({ hosts } = await api(`${nsPath(ns)}/hosts`));
   } catch (err) {
-    if (isCurrent(renderId)) showError(body, err);
+    if (isCurrent(renderId)) fill(body, failure(err));
     return;
   }
   if (!isCurrent(renderId)) return;
-  const status = h("div");
+  const status = h("div", { className: "status" });
   const area = h("textarea", {
-    className: "input",
+    className: "input font-mono",
     rows: Math.max(4, hosts.length + 1),
     spellcheck: false,
     placeholder: "One host per line",
-    "aria-label": "Declared hosts, one per line",
   });
   area.value = hosts.join("\n");
   const save = h("button", { type: "submit", className: "btn-solid" }, "Save");
   const form = h("form", {
-    className: "block-body",
+    className: "paper card",
+    "aria-label": "Declared hosts",
     onsubmit: async (event) => {
       event.preventDefault();
       const next = area.value.split(/\s+/).filter(Boolean);
@@ -570,43 +554,65 @@ VIEWS.hosts = async function renderHosts({ ns, view, renderId }) {
         action: "Save",
       });
       if (!ok) return;
-      await busy(save, "Saving…", async () => {
+      fill(status);
+      await busy(save, async () => {
         try {
           ({ hosts } = await api(`${nsPath(ns)}/hosts`, { method: "POST", body: { hosts: next } }));
           area.value = hosts.join("\n");
-          fill(status, h("p", { className: "muted", role: "status" }, "Saved"));
+          toast("Hosts saved.");
         } catch (err) {
           showError(status, err);
         }
       });
     },
-  }, area, status, h("div", { className: "toolbar" }, save));
-  fill(body, h("section", { className: "paper block", "aria-label": "Declared hosts" }, form));
+  }, field("Declared hosts", area), status, h("div", { className: "dialog-foot" }, save));
+  fill(body, form);
 };
 
 // --- live tail ---------------------------------------------------------------
 
+const TAIL_STATES = {
+  idle: [null, null],
+  connecting: ["Connecting", null],
+  live: ["Live", "ok"],
+  stopped: ["Stopped", null],
+  ended: ["Session ended", null],
+  pick: ["Select a worker", "warn"],
+};
+
 VIEWS.logs = async function renderLogs({ ns, rest, view, renderId }) {
-  const body = h("div", null, loading());
-  const toggle = button("Start", null, { solid: true });
-  const clear = button("Clear", () => fill(output));
-  const tailStatus = h("span", { className: "muted", role: "status" });
-  const output = h("pre", { className: "log", "aria-live": "off" });
-  fill(view, pageHead(["Logs"], tailStatus, clear, toggle), body);
+  const body = content();
+  showView(view, pageHead(["Logs"]), body);
   let workers;
   try {
     ({ workers } = await api(`${nsPath(ns)}/workers`));
   } catch (err) {
-    if (isCurrent(renderId)) showError(body, err);
+    if (isCurrent(renderId)) fill(body, failure(err));
     return;
   }
   if (!isCurrent(renderId)) return;
   const active = workers.filter((w) => w.activeVersion);
   if (active.length === 0) {
-    toggle.disabled = true;
-    fill(body, h("section", { className: "paper block" }, h("div", { className: "empty" }, "No active workers")));
+    fill(body, h("section", { className: "paper card" }, h("p", { className: "empty-state" }, "No active workers")));
     return;
   }
+  const output = h("pre", {
+    className: "bg-terminal text-on-terminal font-mono text-sm rounded-xl p-4 log",
+    "aria-live": "off",
+    "aria-label": "Log tail",
+    tabIndex: 0,
+  });
+  const toggle = button("Start", null, { kind: "solid" });
+  const clear = button("Clear", () => fill(output), { kind: "ghost" });
+  const tailState = h("span", { role: "status" });
+  const setTail = (key, err) => {
+    if (err) {
+      fill(tailState, errorText(err));
+      return;
+    }
+    const [text, status] = TAIL_STATES[key];
+    fill(tailState, text ? badge(text, status) : null);
+  };
   const wanted = rest[0];
   const boxes = active.map((w) => h("input", {
     type: "checkbox",
@@ -618,23 +624,25 @@ VIEWS.logs = async function renderLogs({ ns, rest, view, renderId }) {
     if (state.tail) {
       stopTail();
       toggle.textContent = "Start";
-      tailStatus.textContent = "Stopped";
+      setTail("stopped");
       return;
     }
     const names = boxes.filter((b) => b.checked).map((b) => b.value);
     if (names.length === 0) {
-      tailStatus.textContent = "Select a worker";
+      setTail("pick");
       return;
     }
     toggle.textContent = "Stop";
-    tailStatus.textContent = "Connecting…";
-    tail(ns, names, output, tailStatus).finally(() => { toggle.textContent = "Start"; });
+    setTail("connecting");
+    tail(ns, names, output, setTail).finally(() => { toggle.textContent = "Start"; });
   });
 
-  fill(body, h("section", { className: "paper block", "aria-label": "Log tail" },
-    h("div", { className: "block-body" },
-      h("div", { className: "checks" }, boxes.map((box) => h("label", { className: "check mono" }, box, box.value)))),
-    output));
+  fill(body,
+    h("section", { className: "glass-card control-bar", "aria-label": "Workers to tail" },
+      h("div", { className: "controls" },
+        h("div", { className: "checks flex-1" }, boxes.map((box) => h("label", { className: "check font-mono" }, box, box.value))),
+        tailState, clear, toggle)),
+    output);
   if (wanted && boxes.some((b) => b.checked)) toggle.click();
 };
 
@@ -644,26 +652,27 @@ function appendLogLine(output, frame) {
   const { event, worker, timestamp, ...rest } = payload ?? {};
   const name = frame.event || event || "message";
   const stick = output.scrollTop + output.clientHeight >= output.scrollHeight - 4;
+  const kind = /exception/.test(name) ? "token important" : /warning/.test(name) ? "token class-name" : null;
   output.append(h("div", null,
-    h("span", { className: "t" }, formatTime(timestamp ?? Date.now())), " ",
-    worker ? [h("span", { className: "w" }, worker), " "] : null,
-    h("span", { className: /exception|warning/.test(name) ? "x" : "" }, name), " ",
+    h("span", { className: "token punctuation" }, formatTime(timestamp ?? Date.now())), " ",
+    worker ? [h("span", { className: "token property" }, worker), " "] : null,
+    h("span", { className: kind }, name), " ",
     JSON.stringify(rest)));
   while (output.childElementCount > 2000) output.firstElementChild.remove();
   if (stick) output.scrollTop = output.scrollHeight;
 }
 
-async function tail(ns, names, output, status) {
+async function tail(ns, names, output, setTail) {
   const controller = new AbortController();
   state.tail = controller;
   const query = names.map((n) => `worker=${enc(n)}`).join("&");
   try {
-    const response = await apiFetch(`${nsPath(ns)}/logs/tail?${query}`, {
+    const response = await rawFetch(`${nsPath(ns)}/logs/tail?${query}`, {
       accept: "text/event-stream",
       signal: controller.signal,
     });
     if (!response.ok) throw await errorFrom(response);
-    status.textContent = "Live";
+    setTail("live");
     const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
     let buffer = "";
     for (;;) {
@@ -686,10 +695,10 @@ async function tail(ns, names, output, status) {
         }
       }
     }
-    status.textContent = "Session ended";
+    setTail("ended");
   } catch (err) {
     if (err?.name === "AbortError") return;
-    fill(status, errorLine(err));
+    setTail(null, err);
   } finally {
     if (state.tail === controller) state.tail = null;
   }

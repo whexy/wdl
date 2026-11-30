@@ -3,21 +3,26 @@
 
 // Namespaces, tokens, workflows, and AI providers.
 
+// The filter survives a refresh and coming back to the view.
+let namespaceFilter = "";
+
 VIEWS.namespaces = async function renderNamespaces({ view, renderId }) {
-  const filter = input({ type: "search", placeholder: "Filter", "aria-label": "Filter namespaces" });
-  const body = h("div", null, loading());
-  const refresh = button("Refresh", () => busy(refresh, "Refreshing…", load));
-  fill(view, pageHead(["Namespaces"], filter, refresh), body);
+  const filter = input({
+    type: "search", value: namespaceFilter, placeholder: "Filter", "aria-label": "Filter namespaces", className: "input w-auto",
+  });
+  const body = content();
+  showView(view, pageHead(["Namespaces"], filter), body);
 
   let namespaces = [];
   const draw = () => {
+    namespaceFilter = filter.value;
     const needle = filter.value.trim().toLowerCase();
     const rows = namespaces
       .filter((ns) => ns.name.toLowerCase().includes(needle))
       .map((ns) => h("tr", null,
-        h("th", { scope: "row", className: "mono" }, h("a", { className: "link", href: nsHash(ns.name) }, ns.name)),
-        countCell(ns.workers), countCell(ns.activeWorkers), countCell(ns.namespaceSecrets),
-        countCell(ns.hosts), countCell(ns.d1Databases), countCell(ns.aiProviders)));
+        h("td", null, rowLink(ns.name, nsHash(ns.name))),
+        numCell(ns.workers), numCell(ns.activeWorkers), numCell(ns.namespaceSecrets),
+        numCell(ns.hosts), numCell(ns.d1Databases), numCell(ns.aiProviders)));
     fill(body, tableBlock({
       label: "Namespaces",
       columns: [{ label: "Namespace" }, ...["Workers", "Active", "Secrets", "Hosts", "D1", "AI"].map((label) => ({ label, num: true }))],
@@ -27,17 +32,16 @@ VIEWS.namespaces = async function renderNamespaces({ view, renderId }) {
   };
   filter.addEventListener("input", draw);
 
-  async function load() {
-    try {
-      ({ namespaces } = await api("/namespaces"));
-      state.namespaces = namespaces;
-      if (isCurrent(renderId)) draw();
-    } catch (err) {
-      if (isCurrent(renderId)) showError(body, err);
-    }
+  try {
+    ({ namespaces } = await api("/namespaces"));
+  } catch (err) {
+    if (isCurrent(renderId)) fill(body, failure(err));
+    return;
   }
-  await load();
-  if (isCurrent(renderId)) filter.focus();
+  state.namespaces = namespaces;
+  if (!isCurrent(renderId)) return;
+  draw();
+  filter.focus();
 };
 
 // --- tokens (ops only) -------------------------------------------------------
@@ -53,51 +57,51 @@ const TOKEN_KINDS = [
 const BOOTSTRAP_TOKEN_ID = "bootstrap";
 
 VIEWS.tokens = async function renderTokens({ view, renderId }) {
-  const body = h("div", null, loading());
-  const reload = () => renderTokens({ view, renderId });
-  fill(view, pageHead(["Tokens"], button("Refresh", reload)), body);
+  const body = content();
+  const issue = button("Issue token", async () => {
+    if (await issueToken()) refreshView();
+  });
+  showView(view, pageHead(["Tokens"], issue), body);
   let tokens;
   try {
     ({ tokens } = await api("/auth/tokens"));
   } catch (err) {
-    if (isCurrent(renderId)) showError(body, err);
+    if (isCurrent(renderId)) fill(body, failure(err));
     return;
   }
   if (!isCurrent(renderId)) return;
   const status = h("div", { className: "status" });
-  const issue = button("Issue token", async () => {
-    if (await issueToken()) reload();
-  });
   const rows = tokens.map((token) => {
-    const lifecycle = token.revokedAt ? "revoked" : token.expiredAt ? "expired" : "";
-    const revoke = button("Revoke", async () => {
+    const lifecycle = token.revokedAt ? "Revoked" : token.expiredAt ? "Expired" : null;
+    const revoke = rowButton("Revoke", async () => {
       const ok = await confirmAction({
         title: `Revoke ${token.tokenId}?`,
         body: facts([["Kind", token.kind], ["Namespace", token.ns ?? "all"], ["Label", token.label ?? ""]]),
         action: "Revoke",
+        danger: true,
       });
       if (!ok) return;
-      await busy(revoke, "Revoking…", async () => {
+      await busy(revoke, async () => {
         try {
           await api(`/auth/tokens/${enc(token.tokenId)}`, { method: "DELETE" });
-          await reload();
+          await refreshView();
         } catch (err) {
           showError(status, err);
         }
       });
-    });
+    }, { danger: true });
     if (token.tokenId === BOOTSTRAP_TOKEN_ID) {
       revoke.disabled = true;
       revoke.title = "Rotated through BOOTSTRAP_TOKEN and a redeploy";
     }
     return h("tr", null,
-      h("th", { scope: "row", className: "mono" }, token.tokenId),
+      cell(token.tokenId, "font-mono"),
       cell(token.kind),
-      cell(token.ns ?? "", token.ns ? "mono" : ""),
+      cell(token.ns ?? "", "font-mono"),
       cell(token.label ?? ""),
       cell(formatTime(token.createdAt)),
       cell(formatTime(token.expiresAt)),
-      cell(lifecycle, "faint"),
+      h("td", null, lifecycle ? badge(lifecycle) : null),
       lifecycle ? cell("") : actionsCell(revoke));
   });
   fill(body, tableBlock({
@@ -105,18 +109,17 @@ VIEWS.tokens = async function renderTokens({ view, renderId }) {
     columns: ["Token", "Kind", "Namespace", "Label", "Created", "Expires", "State", ""].map((label) => ({ label })),
     rows,
     empty: "No tokens",
-    action: issue,
     status,
   }));
 };
 
 async function issueToken() {
-  const kind = h("select", { className: "input", "aria-label": "Kind" },
+  const kind = h("select", { className: "input" },
     TOKEN_KINDS.map(([value]) => h("option", { value }, value)));
-  const ns = input({ "aria-label": "Namespace", className: "input mono" });
-  const label = input({ "aria-label": "Label", maxLength: 128 });
-  const expires = input({ type: "datetime-local", "aria-label": "Expires" });
-  const templates = input({ "aria-label": "Issue templates", placeholder: "template-a, template-b", className: "input mono" });
+  const ns = input({ className: "input font-mono" });
+  const label = input({ maxLength: 128 });
+  const expires = input({ type: "datetime-local" });
+  const templates = input({ placeholder: "template-a, template-b", className: "input font-mono" });
   const nsField = field("Namespace", ns);
   const templatesField = field("Issue templates", templates);
   const sync = () => {
@@ -131,7 +134,6 @@ async function issueToken() {
     title: "Issue token",
     content: [field("Kind", kind), nsField, templatesField, field("Label", label), field("Expires", expires)],
     submit: "Issue",
-    busyLabel: "Issuing…",
     onSubmit: () => {
       const request = { kind: kind.value };
       if (!nsField.hidden) request.ns = ns.value.trim();
@@ -147,7 +149,7 @@ async function issueToken() {
 }
 
 async function showIssuedToken({ token, tokenId }) {
-  const secret = input({ value: token, readOnly: true, "aria-label": "Token", className: "input mono" });
+  const secret = input({ value: token, readOnly: true, "aria-label": "Token", className: "input font-mono" });
   const copy = button("Copy", async () => {
     try {
       await navigator.clipboard.writeText(token);
@@ -157,10 +159,10 @@ async function showIssuedToken({ token, tokenId }) {
     }
   });
   secret.addEventListener("focus", () => secret.select());
-  await notice("Token issued",
-    facts([["Token ID", h("span", { className: "mono" }, tokenId)]]),
-    h("div", { className: "inline-form" }, h("div", { className: "grow" }, secret), copy),
-    h("p", { className: "muted" }, "Shown once. Control keeps only its hash."));
+  await infoDialog("Token issued",
+    facts([["Token ID", h("span", { className: "font-mono" }, tokenId)]]),
+    h("div", { className: "controls" }, h("div", { className: "grow" }, secret), copy),
+    consequence("Shown once. Control keeps only its hash."));
 }
 
 // --- workflows -----------------------------------------------------------------
@@ -176,25 +178,29 @@ VIEWS.workflows = (route) => {
   return renderWorkflowList(route);
 };
 
+// Instance and step states that need a status color; the rest stay neutral.
+const WORKFLOW_STATES = { complete: "ok", errored: "danger", paused: "warn" };
+const workflowStatus = (status) => badge(status, WORKFLOW_STATES[status]);
+
 function renderWorkflowList({ ns, view, renderId }) {
-  fill(view, pageHead(["Workflows"]), pagedTable({
+  showView(view, pageHead(["Workflows"]), pagedTable({
     label: "Workflows",
     columns: [{ label: "Workflow" }, { label: "Worker" }, { label: "Class" }, { label: "Binding" }, { label: "State" }],
     empty: "No workflows",
     renderId,
     fetchPage: (cursor) => api(withCursor(workflowsPath(ns), cursor)),
     rowsFor: (page) => page.workflows.map((wf) => h("tr", null,
-      h("th", { scope: "row", className: "mono" }, h("a", { className: "link", href: workflowHash(ns, wf.worker, wf.name) }, wf.name)),
-      h("td", { className: "mono" }, h("a", { className: "link", href: workerHash(ns, wf.worker) }, wf.worker)),
-      cell(wf.className, "mono"),
-      cell(wf.binding ?? "", "mono"),
-      cell(wf.retired ? "retired" : "", "faint"))),
+      h("td", null, rowLink(wf.name, workflowHash(ns, wf.worker, wf.name))),
+      h("td", null, rowLink(wf.worker, workerHash(ns, wf.worker))),
+      cell(wf.className, "font-mono"),
+      cell(wf.binding ?? "", "font-mono"),
+      h("td", null, wf.retired ? badge("Retired") : null))),
   }));
 }
 
 function renderInstances({ ns, view, renderId }, worker, workflow) {
-  fill(view, 
-    pageHead([["Workflows", workflowHash(ns)], h("span", { className: "mono" }, `${worker} / ${workflow}`)]),
+  showView(view,
+    pageHead([["Workflows", workflowHash(ns)], h("span", { className: "font-mono" }, `${worker} / ${workflow}`)]),
     pagedTable({
       label: "Instances",
       columns: [{ label: "Instance" }, { label: "Status" }],
@@ -202,73 +208,71 @@ function renderInstances({ ns, view, renderId }, worker, workflow) {
       renderId,
       fetchPage: (cursor) => api(withCursor(`${workflowsPath(ns)}/${enc(worker)}/${enc(workflow)}/instances`, cursor)),
       rowsFor: (page) => page.instances.map((instance) => h("tr", null,
-        h("th", { scope: "row", className: "mono" },
-          h("a", { className: "link", href: workflowHash(ns, worker, workflow, instance.id) }, instance.id)),
-        cell(instance.status))),
+        h("td", null, rowLink(instance.id, workflowHash(ns, worker, workflow, instance.id))),
+        h("td", null, workflowStatus(instance.status)))),
     }));
 }
 
 const LIFECYCLE = [
-  ["pause", "Pause", "Pausing…", null],
-  ["resume", "Resume", "Resuming…", null],
-  ["restart", "Restart", "Restarting…", "Restarts from the first step and discards recorded step results."],
-  ["terminate", "Terminate", "Terminating…", "Stops the instance for good."],
+  ["pause", "Pause", null],
+  ["resume", "Resume", null],
+  ["restart", "Restart", "Restarts from the first step and discards recorded step results."],
+  ["terminate", "Terminate", "Stops the instance for good."],
 ];
 
 async function renderInstance({ ns, view, renderId }, worker, workflow, id) {
   const path = `${workflowsPath(ns)}/${enc(worker)}/${enc(workflow)}/instances/${enc(id)}`;
-  const reload = () => renderInstance({ ns, view, renderId }, worker, workflow, id);
-  const status = h("div");
-  const actions = LIFECYCLE.map(([action, label, verb, consequence]) => {
+  const status = h("div", { className: "status" });
+  const actions = LIFECYCLE.map(([action, label, effect]) => {
     const btn = button(label, async () => {
-      if (consequence) {
-        const ok = await confirmAction({ title: `${label} ${id}?`, body: h("p", null, consequence), action: label });
+      if (effect) {
+        const ok = await confirmAction({ title: `${label} ${id}?`, body: consequence(effect), action: label, danger: true });
         if (!ok) return;
       }
-      await busy(btn, verb, async () => {
+      await busy(btn, async () => {
         try {
           await api(`${path}/${action}`, { method: "POST" });
-          await reload();
+          await refreshView();
         } catch (err) {
-          showError(status, err);
+          fill(status, failure(err));
         }
       });
-    });
+    }, { danger: Boolean(effect) });
     return btn;
   });
-  const body = h("div", null, loading());
-  fill(view, 
+  const body = content();
+  showView(view,
     pageHead([
       ["Workflows", workflowHash(ns)],
       [`${worker} / ${workflow}`, workflowHash(ns, worker, workflow)],
-      h("span", { className: "mono" }, id),
-    ], ...actions),
+      h("span", { className: "font-mono" }, id),
+    ], actions),
     status,
     body);
   let instance;
   try {
     instance = await api(`${path}?includeSteps=true`);
   } catch (err) {
-    if (isCurrent(renderId)) showError(body, err);
+    if (isCurrent(renderId)) fill(body, failure(err));
     return;
   }
   if (!isCurrent(renderId)) return;
   const steps = instance.steps?.entries ?? [];
-  fill(body, 
-    block(null, facts([["Status", instance.status]])),
+  fill(body,
+    block(null, facts([["Status", workflowStatus(instance.status)]])),
     instance.output == null ? null : block("Output", jsonBlock(instance.output)),
     instance.error == null ? null : block("Error", jsonBlock(instance.error)),
     tableBlock({
       title: "Steps",
       columns: [{ label: "#", num: true }, { label: "Step" }, { label: "Status" }, { label: "Attempt", num: true }, { label: "Completed" }],
       rows: steps.map((step) => h("tr", null,
-        h("td", { className: "num" }, step.ordinal),
-        h("th", { scope: "row", className: "mono" }, step.name),
-        cell(step.status),
-        countCell(step.attempt),
+        numCell(step.ordinal),
+        cell(step.name, "font-mono"),
+        h("td", null, workflowStatus(step.status)),
+        numCell(step.attempt),
         cell(formatTime(step.completedAtMs)))),
       empty: "No steps",
-      after: instance.steps?.truncated ? h("p", { className: "more muted" }, "More steps not shown") : null,
+      after: instance.steps?.truncated ? h("p", { className: "text-ink-muted" }, "More steps not shown") : null,
     }));
 }
 
@@ -281,56 +285,67 @@ const PROVIDER_TEMPLATE = {
 };
 
 VIEWS.ai = function renderAi({ ns, view, renderId }) {
-  const providers = h("div", null, loading());
-  const models = h("div", null, loading());
-  const reload = () => renderAi({ ns, view, renderId });
-  fill(view, pageHead(["AI"], button("Refresh", reload)), providers, models);
-  renderProviders({ ns, slot: providers, renderId, reload });
+  const providers = content();
+  const models = content();
+  showView(view, pageHead(["AI"]), providers, models);
+  renderProviders({ ns, slot: providers, renderId });
   renderModels({ ns, slot: models, renderId });
 };
 
-async function renderProviders({ ns, slot, renderId, reload }) {
+async function renderProviders({ ns, slot, renderId }) {
   let list;
   try {
     ({ providers: list } = await api(`${aiPath(ns)}/providers`));
   } catch (err) {
-    if (isCurrent(renderId)) fill(slot, block("Providers", errorLine(err)));
+    if (isCurrent(renderId)) fill(slot, block("Providers", errorText(err)));
     return;
   }
   if (!isCurrent(renderId)) return;
   const status = h("div", { className: "status" });
   const create = button("New provider", async () => {
-    if (await editProvider(ns, null)) reload();
-  });
+    const saved = await editProvider(ns, null);
+    if (saved) {
+      toast(`${saved} created.`);
+      refreshView();
+    }
+  }, { kind: "ghost" });
   const rows = list.map((provider) => {
-    const credential = button("Set credential", async () => {
-      if (await setCredential(ns, provider)) reload();
+    const credential = rowButton("Set credential", async () => {
+      if (await setCredential(ns, provider)) {
+        toast(`Credential for ${provider.name} saved.`);
+        refreshView();
+      }
     });
-    const edit = button("Edit", async () => {
-      if (await editProvider(ns, provider)) reload();
+    const edit = rowButton("Edit", async () => {
+      const saved = await editProvider(ns, provider);
+      if (saved) {
+        toast(`${saved} saved.`);
+        refreshView();
+      }
     });
-    const remove = button("Delete", async () => {
+    const remove = rowButton("Delete", async () => {
       const ok = await confirmAction({
         title: `Delete provider ${provider.name}?`,
-        body: h("p", null, "Its models and credential are removed. Workers calling them start failing."),
+        body: consequence("Its models and credential are removed. Workers calling them start failing."),
         action: "Delete",
+        danger: true,
       });
       if (!ok) return;
-      await busy(remove, "Deleting…", async () => {
+      await busy(remove, async () => {
         try {
           await api(`${aiPath(ns)}/providers/${enc(provider.name)}`, { method: "DELETE" });
-          reload();
+          await refreshView();
         } catch (err) {
           showError(status, err);
         }
       });
-    });
+    }, { danger: true });
     return h("tr", null,
-      h("th", { scope: "row", className: "mono" }, provider.name),
+      cell(provider.name, "font-mono"),
       cell(provider.kind),
-      countCell(Object.keys(provider.models ?? {}).length),
-      cell(provider.credentialConfigured ? "set" : "not set", provider.credentialConfigured ? "" : "faint"),
-      cell(provider.revision?.slice(0, 8) ?? "", "mono muted"),
+      numCell(Object.keys(provider.models ?? {}).length),
+      h("td", null, provider.credentialConfigured ? badge("Set", "ok") : badge("Not set", "warn")),
+      cell(provider.revision?.slice(0, 8) ?? "", "font-mono text-ink-muted"),
       actionsCell(credential, edit, remove));
   });
   fill(slot, tableBlock({
@@ -348,20 +363,18 @@ function editProvider(ns, provider) {
     required: true,
     value: provider?.name ?? "",
     readOnly: Boolean(provider),
-    "aria-label": "Name",
-    className: "input mono",
+    className: "input font-mono",
   });
-  const config = h("textarea", { className: "input", rows: 14, spellcheck: false, "aria-label": "Provider JSON" });
+  const config = h("textarea", { className: "input font-mono", rows: 14, spellcheck: false });
   config.value = JSON.stringify(provider ? { kind: provider.kind, models: provider.models } : PROVIDER_TEMPLATE, null, 2);
   return openDialog({
     title: provider ? `Edit provider ${provider.name}` : `New AI provider in ${ns}`,
     content: [
       field("Name", name),
       field("Provider", config),
-      provider ? h("p", { className: "muted" }, "Changing the kind clears the credential.") : null,
+      provider ? consequence("Changing the kind clears the credential.") : null,
     ],
     submit: provider ? "Save" : "Create",
-    busyLabel: "Saving…",
     onSubmit: async () => {
       let body;
       try {
@@ -370,21 +383,20 @@ function editProvider(ns, provider) {
         throw new Error("Provider must be valid JSON");
       }
       await api(`${aiPath(ns)}/providers/${enc(name.value.trim())}`, { method: "PUT", body });
-      return true;
+      return name.value.trim();
     },
   });
 }
 
 function setCredential(ns, provider) {
-  const credential = h("input", { className: "input", type: "password", required: true, autocomplete: "off", "aria-label": "Credential" });
+  const credential = h("input", { className: "input", type: "password", required: true, autocomplete: "off" });
   return openDialog({
     title: `Credential for ${provider.name}`,
     content: [
       field("Credential", credential),
-      provider.credentialConfigured ? h("p", { className: "muted" }, "Replaces the stored credential.") : null,
+      provider.credentialConfigured ? consequence("Replaces the stored credential.") : null,
     ],
     submit: "Save",
-    busyLabel: "Saving…",
     onSubmit: async () => {
       await api(`${aiPath(ns)}/providers/${enc(provider.name)}/credential`, {
         method: "PUT",
@@ -400,7 +412,7 @@ async function renderModels({ ns, slot, renderId }) {
   try {
     ({ models } = await api(`${aiPath(ns)}/models`));
   } catch (err) {
-    if (isCurrent(renderId)) fill(slot, block("Models", errorLine(err)));
+    if (isCurrent(renderId)) fill(slot, block("Models", errorText(err)));
     return;
   }
   if (!isCurrent(renderId)) return;
@@ -408,8 +420,8 @@ async function renderModels({ ns, slot, renderId }) {
     title: "Models",
     columns: [{ label: "Model" }, { label: "Upstream" }, { label: "Protocol" }, { label: "Transports" }, { label: "Input" }],
     rows: models.map((model) => h("tr", null,
-      h("th", { scope: "row", className: "mono" }, model.id),
-      cell(model.upstreamModel, "mono"),
+      cell(model.id, "font-mono"),
+      cell(model.upstreamModel, "font-mono"),
       cell(model.protocol),
       cell((model.transports ?? []).join(", ")),
       cell((model.inputModalities ?? []).join(", ")))),
