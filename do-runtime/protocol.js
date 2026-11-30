@@ -74,6 +74,11 @@ const ALARM_INTERNAL_URL = "https://do.internal/__wdl_alarm";
 const ALARM_INTERNAL_HEADER = "x-wdl-do-internal-alarm";
 const RPC_INTERNAL_URL = "https://do.internal/__wdl_rpc";
 const RPC_INTERNAL_HEADER = "x-wdl-do-internal-rpc";
+const RETIRE_PROBE_INTERNAL_URL = "https://do.internal/__wdl_retire_probe";
+const RETIRE_PROBE_INTERNAL_HEADER = "x-wdl-do-internal-retire-probe";
+// Facet response header naming an armed retirement candidate. It is only a hint: the
+// host strips it and asks the facet again through the probe before deleting anything.
+export const DO_RETIRE_HINT_HEADER = "x-wdl-do-internal-retire-hint";
 const OWNER_HINT_PROTOCOL_HEADERS = [
   DO_OWNER_CONTROL_HEADERS.acceptHint,
   ...Object.values(DO_OWNER_HEADERS),
@@ -85,6 +90,7 @@ const CONNECT_INTERNAL_HEADER_NAMES = new Set([
   ...OWNER_HINT_PROTOCOL_HEADERS,
   ...Object.values(DO_FORWARD_HEADERS),
   RPC_INTERNAL_HEADER,
+  RETIRE_PROBE_INTERNAL_HEADER,
 ]);
 const LOCAL_ACTOR_ENVELOPE_HEADER = "x-wdl-do-local-envelope";
 const LOCAL_ACTOR_ENVELOPE_MARKER = "binary";
@@ -605,6 +611,7 @@ export function buildForwardRequest(spec) {
   // alarm delivery; only the alarm builder may attach this.
   request.headers.delete(ALARM_INTERNAL_HEADER);
   request.headers.delete(RPC_INTERNAL_HEADER);
+  request.headers.delete(RETIRE_PROBE_INTERNAL_HEADER);
   request.headers.delete(INTERNAL_AUTH_HEADER);
   return request;
 }
@@ -781,5 +788,12 @@ export function buildRpcRequest(rpc, requestId) {
       ...(requestId ? { "x-request-id": requestId } : {}),
     },
     body: JSON.stringify({ method: rpc.method, args: rpc.args }),
+  });
+}
+
+export function buildRetireProbeRequest() {
+  return new Request(RETIRE_PROBE_INTERNAL_URL, {
+    method: "POST",
+    headers: { [RETIRE_PROBE_INTERNAL_HEADER]: "1" },
   });
 }

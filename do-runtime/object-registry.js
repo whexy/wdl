@@ -62,3 +62,14 @@ export async function rememberDoObject(env, invoke) {
     objectRegistryMember(invoke)
   );
 }
+
+/**
+ * @param {Record<string, unknown>} env
+ * @param {DoObjectRegistration} invoke
+ */
+export async function forgetDoObject(env, invoke) {
+  await redisClient(env).sRem(
+    objectRegistryKey(invoke.doStorageId),
+    objectRegistryMember(invoke)
+  );
+}

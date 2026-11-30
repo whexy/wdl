@@ -138,7 +138,7 @@ Key families:
 | `worker:do-storage:<ns>:<worker>` | String | Control | Authoritative pointer from logical worker to current `doStorageId`. | Whole-worker delete removes the pointer; redeploy without the pointer allocates a new storage id. |
 | `worker:session-policy:<ns>:<worker>` | String | Control | Active JSON projection `{version,mode,restartSequence}` committed with the route flip. | Whole-worker delete removes it; a missing projection means default `preserve`. |
 | `worker:session-policy-seq:<ns>:<worker>` | String | Control | Permanent monotonic allocator for restart events. | Survives whole-worker delete so the next restart after recreation cannot reuse a sequence observed by an old Gateway session. |
-| `do:objects:<doStorageId>` | Set | do-runtime | Best-effort registry/tombstone of objects observed under a storage id. Control reads it read-only for the operator object listing. | Preserved after whole-worker delete for future platform cleanup; object SQLite state remains in localDisk/EFS. |
+| `do:objects:<doStorageId>` | Set | do-runtime | Best-effort registry/tombstone of objects observed under a storage id. Control reads it read-only for the operator object listing. | Object retirement and the private storage-delete path remove a member after deleting its facet. Preserved after whole-worker delete for future platform cleanup; object SQLite state remains in localDisk/EFS. |
 | `do:owner:scope:<encoded scope>` | String EX | do-runtime | Authoritative owner lease for `doStorageId:className:shard<N>`. | Redis server `TIME` drives lease expiry; stale owners must not commit. |
 | `do:owner:scope:<encoded scope>:generation` | String | do-runtime | Monotonic generation counter for the owner scope. | Never decremented; stale generations are rejected. |
 | `wf:internal:do-alarm:{<jobId>}:state` and related `wf:internal:do-alarm:*` keys | Hash/ZSET/Set | workflows | Authoritative backend job state for one SQLite alarm row. | Successful delivery, retry exhaustion, explicit delete, and whole-worker cleanup remove the job. |
@@ -184,6 +184,43 @@ The WDL-specific `deleteAlarm:false` option preserves the local/backend alarm; o
 `true` requests best-effort alarm cancellation. Other native `deleteAll()` options do not
 strengthen this contract. Private facet deletion remains the authoritative platform
 cleanup path.
+
+## Object Retirement
+
+An object that empties itself is deleted, matching Cloudflare, where an object with no
+stored data and no alarm does not exist. A successful `ctx.storage.deleteAll()` arms the
+facet instance that called it. When a dispatch to an armed instance finishes, the
+instance holds no hibernatable WebSocket, and it has never returned a WebSocket upgrade
+that it did not pass to `ctx.acceptWebSocket()`, the shim marks the response with a
+private hint. The host actor strips the hint. After that response's body is consumed,
+and if no other dispatch to the object is in flight or has started since, the host
+retires the object:
+
+1. It re-checks the owner fence, as the private storage-delete path does, so a stale
+   task cannot delete a database that a newer owner is using on shared storage.
+2. It sends the facet a private probe. The shim answers yes only if the instance is
+   still armed and idle and storage is empty: no KV key, no tenant SQL object, and no
+   alarm row. Finding data disarms the instance; another `deleteAll()` re-arms it.
+3. On yes, it deletes the facet with `ctx.facets.delete()`, which removes its SQLite
+   database, drops the facet's session-policy rows, and then removes the member from
+   `do:objects:<doStorageId>`.
+
+Dispatches that reach the object during retirement wait for it and then construct a
+fresh facet, so the next `idFromName()` call gets a new, empty object and its registry
+`SADD` follows the `SREM`. `deleteAll()` inside `alarm()` qualifies: it removes the
+delivering alarm's row with the rest of storage, so that alarm dispatch can retire the
+object. A socket that is still closing counts as held until `webSocketClose` has run.
+The probe header is stripped from tenant-originated DO requests like the alarm and RPC
+markers, and a forged hint can only start a probe.
+
+Retirement ends the instance. It aborts work the instance left running after its last
+response: timers, `waitUntil()` work, outbound connections, and bodies of earlier
+responses that are still streaming. Writes made by that work after the probe are lost,
+so an object that needs such work must not call `deleteAll()` before it ends. Instances
+that never call `deleteAll()`, including purely in-memory objects, are never retired. A
+retirement stopped by the owner fence, the probe, or task drain leaves the object in
+place, and its next armed dispatch tries again. A failed registry removal is logged
+and leaves a stale member, within the registry's best-effort contract.
 
 `getAlarm()` performs best-effort alarm-scoped read repair: if SQLite has a pending alarm
 row but the Workflows DB 2 due index is missing, it attempts an idempotent backend rewrite
@@ -698,7 +735,8 @@ logs do not measure the lifetime of backend WebSocket recovery after the initial
 - DO object registry writes are best-effort. Dispatch continues if the registry write
   fails, so the tombstone set may be incomplete; future cleanup must tolerate missing
   members and treat the active storage pointer plus owner/alarm state as the stronger
-  lifecycle signals.
+  lifecycle signals. The private storage-delete path fails its request when removing
+  the member fails, so a retry removes it.
 - Gateway-proxied WebSocket recovery is best-effort for client connection continuity in
   `preserve` mode while the pinned immutable version remains active. A detached inactive
   version is not reloaded. Exact restart and whole-worker-delete hints request an

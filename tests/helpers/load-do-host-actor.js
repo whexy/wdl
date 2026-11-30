@@ -13,6 +13,7 @@ import { OBSERVABILITY_NOOP_URL } from "./mocks/observability.js";
  *   assertArguments: Array<{ owner: unknown, options: unknown }>,
  *   actorInvokes: any[],
  *   remembered: any[],
+ *   forgotten: any[],
  *   deletedFacets: string[],
  *   aborts: any[],
  *   draining: boolean,
@@ -34,6 +35,7 @@ const DO_ACTOR_TEST_STATE = {
   assertArguments: [],
   actorInvokes: [],
   remembered: [],
+  forgotten: [],
   deletedFacets: [],
   aborts: [],
   draining: false,
@@ -65,13 +67,18 @@ export async function rememberDoObject(env, invoke) {
   if (globalThis.__doActorTestState.registryError) throw globalThis.__doActorTestState.registryError;
   globalThis.__doActorTestState.remembered.push({ env, invoke });
 }
+export async function forgetDoObject(env, invoke) {
+  globalThis.__doActorTestState.forgotten.push({ env, invoke });
+}
 `);
 
 const protocolUrl = moduleDataUrl(`
 export {
   DO_OWNERSHIP_CODE,
   DO_OWNERSHIP_ERROR_CONTROL_HEADER,
+  DO_RETIRE_HINT_HEADER,
   DoRuntimeError,
+  buildRetireProbeRequest,
   buildRpcRequest,
   doPlatformErrorResponse,
 } from ${JSON.stringify(productionProtocolUrl)};
@@ -160,6 +167,7 @@ export function resetDoHostActorHarness() {
   state.assertArguments = [];
   state.actorInvokes = [];
   state.remembered = [];
+  state.forgotten = [];
   state.deletedFacets = [];
   state.aborts = [];
   state.draining = false;

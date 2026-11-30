@@ -1942,3 +1942,138 @@ test("DO alarm shim: best-effort deleteAll exposes partial failure", async () =>
   assert.deepEqual(state.row, initial);
   assert.equal(kv.size, 0);
 });
+
+const RETIRE_HINT_HEADER = "x-wdl-do-internal-retire-hint";
+
+/** @param {any} storage */
+function retirementRoom(storage) {
+  /** @type {unknown[]} */
+  const sockets = [];
+  class Room {
+    /** @param {any} ctx */
+    constructor(ctx) {
+      this.ctx = ctx;
+    }
+    async alarm() {
+      await this.ctx.storage.deleteAll();
+    }
+    /** @param {Request} request */
+    async fetch(request) {
+      const { pathname } = new URL(request.url);
+      if (pathname === "/reset") {
+        await this.ctx.storage.deleteAll();
+        return new Response("reset");
+      }
+      if (pathname === "/write") {
+        await this.ctx.storage.put("key", "value");
+        return new Response("written");
+      }
+      if (pathname === "/accept") {
+        this.ctx.acceptWebSocket({});
+        return { status: 101 };
+      }
+      if (pathname === "/upgrade") return { status: 101 };
+      return new Response("ok");
+    }
+  }
+  const Wrapped = wrapDurableObjectClass(Room, "Room");
+  const ctx = {
+    storage,
+    id: "alice",
+    getWebSockets: () => sockets,
+    acceptWebSocket: (/** @type {unknown} */ socket) => {
+      sockets.push(socket);
+    },
+  };
+  const instance = new Wrapped(ctx, { __WDL_DO_ALARMS__: makeDoAlarmBinding([]) });
+  /** @param {string} pathname */
+  const fetchPath = (pathname) => instance.fetch(new Request(`https://room.example${pathname}`));
+  const probe = async () => {
+    const response = await instance.fetch(new Request("https://do.internal/__wdl_retire_probe", {
+      method: "POST",
+      headers: { "x-wdl-do-internal-retire-probe": "1" },
+    }));
+    return (await response.json()).retire;
+  };
+  return { instance, sockets, fetchPath, probe };
+}
+
+test("DO alarm shim: deleteAll arms retirement and the probe confirms an empty idle object", async () => {
+  const { storage } = makeDoAlarmStorage();
+  const room = retirementRoom(storage);
+
+  const untouched = await room.fetchPath("/");
+  assert.equal(untouched.headers.get(RETIRE_HINT_HEADER), null);
+  assert.equal(await room.probe(), false, "objects that never called deleteAll() keep their instance");
+
+  const reset = await room.fetchPath("/reset");
+  assert.equal(await reset.text(), "reset");
+  assert.equal(reset.headers.get(RETIRE_HINT_HEADER), "1");
+  assert.equal(await room.probe(), true);
+});
+
+test("DO alarm shim: alarm-driven deleteAll hints the alarm response", async () => {
+  const { storage, state } = makeDoAlarmStorage({
+    scheduled_time: Date.now() - 1000,
+    retry_count: 0,
+    in_flight: 0,
+    token: "idle-token",
+  });
+  const room = retirementRoom(storage);
+
+  const response = await room.instance.fetch(new Request("https://do.internal/__wdl_alarm", {
+    method: "POST",
+    headers: { "x-wdl-do-internal-alarm": "1" },
+    body: JSON.stringify({ token: "idle-token", retryCount: 0 }),
+  }));
+
+  assert.equal(response.headers.get(RETIRE_HINT_HEADER), "1");
+  await assertJsonResponse(response, 200, { ok: true });
+  assert.equal(state.row, null);
+  assert.equal(await room.probe(), true);
+});
+
+test("DO alarm shim: data written after deleteAll disarms retirement", async () => {
+  const { storage } = makeDoAlarmStorage();
+  const room = retirementRoom(storage);
+
+  await room.fetchPath("/reset");
+  await room.fetchPath("/write");
+  assert.equal(await room.probe(), false);
+  const after = await room.fetchPath("/");
+  assert.equal(after.headers.get(RETIRE_HINT_HEADER), null);
+});
+
+test("DO alarm shim: a pending alarm keeps an emptied object", async () => {
+  const { storage, state } = makeDoAlarmStorage();
+  const room = retirementRoom(storage);
+
+  await room.fetchPath("/reset");
+  state.row = { scheduled_time: Date.now() + 60_000, retry_count: 0, in_flight: 0, token: "later" };
+  assert.equal(await room.probe(), false);
+});
+
+test("DO alarm shim: hibernatable sockets block retirement until they close", async () => {
+  const { storage } = makeDoAlarmStorage();
+  const room = retirementRoom(storage);
+
+  await room.fetchPath("/accept");
+  const reset = await room.fetchPath("/reset");
+  assert.equal(reset.headers.get(RETIRE_HINT_HEADER), null);
+  assert.equal(await room.probe(), false);
+
+  room.sockets.length = 0;
+  const idle = await room.fetchPath("/");
+  assert.equal(idle.headers.get(RETIRE_HINT_HEADER), "1", "deleteAll() stays armed while sockets drain");
+  assert.equal(await room.probe(), true);
+});
+
+test("DO alarm shim: an in-memory WebSocket upgrade pins the instance", async () => {
+  const { storage } = makeDoAlarmStorage();
+  const room = retirementRoom(storage);
+
+  await room.fetchPath("/upgrade");
+  const reset = await room.fetchPath("/reset");
+  assert.equal(reset.headers.get(RETIRE_HINT_HEADER), null);
+  assert.equal(await room.probe(), false);
+});

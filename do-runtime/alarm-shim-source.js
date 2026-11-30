@@ -1,6 +1,8 @@
 export const DO_ALARM_SHIM_SOURCE = `
 const ALARM_HEADER = "x-wdl-do-internal-alarm";
 const RPC_HEADER = "x-wdl-do-internal-rpc";
+const RETIRE_PROBE_HEADER = "x-wdl-do-internal-retire-probe";
+const RETIRE_HINT_HEADER = "x-wdl-do-internal-retire-hint";
 const ALARMS_BINDING = "__WDL_DO_ALARMS__";
 const ALARM_TABLE = "_wdl_do_alarms";
 const ALARM_DELETE_FENCE_PREFIX = "delete:";
@@ -10,6 +12,7 @@ const DELETE_ALL_KV_BATCH_SIZE = 128;
 // that controls alarm classification, state transitions, and facade installation
 // stable after tenant top-level evaluation mutates the shared isolate realm.
 const NativeDate = Date;
+const NativeHeaders = Headers;
 const NativeNumber = Number;
 const NativePromise = Promise;
 const NativeProxy = Proxy;
@@ -23,6 +26,7 @@ const cryptoRandomUUID = crypto.randomUUID;
 const dateGetTime = Date.prototype.getTime;
 const dateNow = Date.now;
 const headersGet = Headers.prototype.get;
+const headersSet = Headers.prototype.set;
 const mapForEach = Map.prototype.forEach;
 const mathTrunc = Math.trunc;
 const numberIsFinite = Number.isFinite;
@@ -507,6 +511,88 @@ function deleteAllSqlStorage(storage, deleteAlarm) {
   }
 }
 
+// Retirement state for one facet instance. deleteAll() arms it; the host deletes the
+// facet only after its probe confirms the armed instance is still empty and idle.
+// Upgrades are counted against hibernatable accepts because a 101 whose server socket
+// was accept()ed in-memory is invisible to getWebSockets(), yet facet deletion would
+// sever it. An instance that ever returned such an upgrade is never retired.
+function retirementState(ctx) {
+  return {
+    armed: false,
+    upgrades: 0,
+    hibernatableAccepts: 0,
+    acceptTracked: false,
+    getWebSockets: ctx?.getWebSockets,
+  };
+}
+
+function trackHibernatableAccepts(ctx, retirement) {
+  const nativeAccept = ctx?.acceptWebSocket;
+  if (typeof nativeAccept !== "function") return;
+  try {
+    objectDefineProperty(ctx, "acceptWebSocket", {
+      value: (...args) => {
+        const result = reflectApply(nativeAccept, ctx, args);
+        retirement.hibernatableAccepts += 1;
+        return result;
+      },
+      configurable: true,
+      writable: true,
+    });
+    retirement.acceptTracked = true;
+  } catch {
+    // Untracked accepts make every upgrade pin the instance.
+  }
+}
+
+function retirementHintApplies(ctx, retirement) {
+  if (!retirement.armed) return false;
+  const accepted = retirement.acceptTracked ? retirement.hibernatableAccepts : 0;
+  if (retirement.upgrades > accepted) return false;
+  if (typeof retirement.getWebSockets !== "function") return false;
+  try {
+    return reflectApply(retirement.getWebSockets, ctx, []).length === 0;
+  } catch {
+    return false;
+  }
+}
+
+function hasTenantSqlObjects(storage) {
+  const result = storage.sql.exec(
+    "SELECT type, name FROM sqlite_master WHERE type IN ('trigger', 'view', 'table', 'index')"
+  );
+  const rows = arrayIsArray(result) ? result : [...result];
+  for (let i = 0; i < rows.length; i += 1) {
+    if (NativeString(rows[i].name) === ALARM_TABLE) continue;
+    if (sqlObjectDropStatement(rows[i])) return true;
+  }
+  return false;
+}
+
+async function retirementProbeVerdict(ctx, storage, retirement) {
+  if (!retirementHintApplies(ctx, retirement)) return false;
+  let empty = readAlarmRow(storage) === null && !hasTenantSqlObjects(storage);
+  if (empty) {
+    const entries = await storage.list({ limit: 1 });
+    empty = entries.size === 0;
+  }
+  // Data written after deleteAll() needs another deleteAll() to re-arm retirement.
+  if (!empty) retirement.armed = false;
+  return empty && retirementHintApplies(ctx, retirement);
+}
+
+function withRetirementHint(response, ctx, retirement) {
+  if (!retirementHintApplies(ctx, retirement)) return response;
+  if (!(response instanceof NativeResponse) || response.status === 101) return response;
+  const headers = new NativeHeaders(response.headers);
+  reflectApply(headersSet, headers, [RETIRE_HINT_HEADER, "1"]);
+  return new NativeResponse(response.body, {
+    status: response.status,
+    statusText: response.statusText,
+    headers,
+  });
+}
+
 function wrapStorage(
   storage,
   alarmBinding,
@@ -515,7 +601,8 @@ function wrapStorage(
   transactionState = null,
   alarmStorage = storage,
   sharedTransactionContext = null,
-  sharedAlarmMutations = null
+  sharedAlarmMutations = null,
+  retirement = null
 ) {
   if (!storage || !alarmBinding) return storage;
   const transactionContext = sharedTransactionContext || { active: transactionState, syncDepth: 0 };
@@ -687,6 +774,7 @@ function wrapStorage(
                 ? alarmBinding.deleteAlarmIndex({ className, objectName, token })
                 : reflectApply(promiseResolve, NativePromise, ["skipped"]));
             }
+            if (retirement) retirement.armed = true;
           })();
         };
       }
@@ -706,7 +794,7 @@ function wrapStorage(
   });
 }
 
-function wrapCtx(ctx, alarmBinding, className, installedStorageProxy = null) {
+function wrapCtx(ctx, alarmBinding, className, installedStorageProxy = null, retirement = null) {
   if (!ctx || !alarmBinding) return ctx;
   const objectName = objectNameFromCtx(ctx);
   let storageProxy = installedStorageProxy;
@@ -714,7 +802,19 @@ function wrapCtx(ctx, alarmBinding, className, installedStorageProxy = null) {
     get(target, prop, receiver) {
       if (prop === "storage") {
         const storage = reflectGet(target, prop, receiver);
-        if (!storageProxy) storageProxy = wrapStorage(storage, alarmBinding, className, objectName);
+        if (!storageProxy) {
+          storageProxy = wrapStorage(
+            storage,
+            alarmBinding,
+            className,
+            objectName,
+            null,
+            storage,
+            null,
+            null,
+            retirement
+          );
+        }
         return storageProxy;
       }
       const value = reflectGet(target, prop, receiver);
@@ -723,10 +823,21 @@ function wrapCtx(ctx, alarmBinding, className, installedStorageProxy = null) {
   });
 }
 
-function installStorageProxy(ctx, alarmBinding, className) {
+function installStorageProxy(ctx, alarmBinding, className, retirement) {
   if (!ctx || !alarmBinding) return null;
   const objectName = objectNameFromCtx(ctx);
-  const storageProxy = wrapStorage(ctx.storage, alarmBinding, className, objectName);
+  const storage = ctx.storage;
+  const storageProxy = wrapStorage(
+    storage,
+    alarmBinding,
+    className,
+    objectName,
+    null,
+    storage,
+    null,
+    null,
+    retirement
+  );
   try {
     objectDefineProperty(ctx, "storage", {
       value: storageProxy,
@@ -748,7 +859,10 @@ export function wrapDurableObjectClass(Base, className) {
   return class extends Base {
     constructor(ctx, env) {
       const alarmBinding = env?.[ALARMS_BINDING];
-      const constructorStorageProxy = installStorageProxy(ctx, alarmBinding, className);
+      const retirement = retirementState(ctx);
+      const rawStorage = ctx?.storage;
+      if (alarmBinding) trackHibernatableAccepts(ctx, retirement);
+      const constructorStorageProxy = installStorageProxy(ctx, alarmBinding, className, retirement);
       // The inner host-binding wrapper owns env facade materialization. Strip
       // only the alarm binding here and preserve the host wrapper's private
       // Symbol marker through the two-layer wrapper contract.
@@ -756,7 +870,7 @@ export function wrapDurableObjectClass(Base, className) {
       // Resolve once through the host wrapper after construction so prototype
       // methods, class fields, and accessors retain the real instance receiver.
       const tenantFetch = reflectGet(this, "fetch", this);
-      const wrappedCtx = wrapCtx(ctx, alarmBinding, className, constructorStorageProxy);
+      const wrappedCtx = wrapCtx(ctx, alarmBinding, className, constructorStorageProxy, retirement);
       try {
         objectDefineProperty(this, "ctx", {
           value: wrappedCtx,
@@ -771,10 +885,17 @@ export function wrapDurableObjectClass(Base, className) {
       objectDefineProperty(this, "fetch", {
         value: async function(request) {
           const headers = reflectApply(requestHeadersGetter, request, []);
+          if (reflectApply(headersGet, headers, [RETIRE_PROBE_HEADER]) === "1") {
+            const retire = alarmBinding
+              ? await retirementProbeVerdict(ctx, rawStorage, retirement)
+              : false;
+            return reflectApply(responseJson, NativeResponse, [{ retire }]);
+          }
+          const hinted = (response) => withRetirementHint(response, ctx, retirement);
           if (reflectApply(headersGet, headers, [ALARM_HEADER]) === "1") {
             const alarm = await reflectApply(requestJson, request, []);
             const claim = claimStorageAlarm(this.ctx.storage, alarm);
-            if (!claim) return reflectApply(responseJson, NativeResponse, [{ ok: true, ignored: true }]);
+            if (!claim) return hinted(reflectApply(responseJson, NativeResponse, [{ ok: true, ignored: true }]));
             // Alarm accessors may depend on initialized instance state.
             const tenantAlarm = reflectGet(this, "alarm", this);
             if (typeof tenantAlarm === "function") {
@@ -784,7 +905,7 @@ export function wrapDurableObjectClass(Base, className) {
               }]);
             }
             completeStorageAlarm(this.ctx.storage, claim.token);
-            return reflectApply(responseJson, NativeResponse, [{ ok: true }]);
+            return hinted(reflectApply(responseJson, NativeResponse, [{ ok: true }]));
           }
           if (reflectApply(headersGet, headers, [RPC_HEADER]) === "1") {
             const rpc = await reflectApply(requestJson, request, []);
@@ -797,22 +918,27 @@ export function wrapDurableObjectClass(Base, className) {
                 }, { status: 404 }]);
               }
               const result = await reflectApply(tenantMethod, this, rpc.args);
-              return reflectApply(responseJson, NativeResponse, [{ ok: true, result }]);
+              return hinted(reflectApply(responseJson, NativeResponse, [{ ok: true, result }]));
             } catch (err) {
               const formatted = formatWrappedError(err);
               const stack = safeErrorString(safeErrorField(err, "stack"));
-              return reflectApply(responseJson, NativeResponse, [{
+              return hinted(reflectApply(responseJson, NativeResponse, [{
                 error: "do_rpc_error",
                 name: formatted.error_name,
                 message: formatted.error_message,
                 ...(stack ? { stack } : {}),
-              }, { status: 500 }]);
+              }, { status: 500 }]));
             }
           }
           if (typeof tenantFetch !== "function") {
             return new NativeResponse("Durable Object class has no fetch handler", { status: 500 });
           }
-          return await reflectApply(tenantFetch, this, [request]);
+          const response = await reflectApply(tenantFetch, this, [request]);
+          if (response?.status === 101) {
+            retirement.upgrades += 1;
+            return response;
+          }
+          return hinted(response);
         },
         configurable: true,
         writable: true,

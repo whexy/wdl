@@ -1,21 +1,27 @@
+import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
   adminFetch,
+  delay,
   deployAndPromote,
+  encodeClientCloseFrame,
   gatewayFetch,
+  readOneServerCloseFrame,
   recreateDoSingleRuntime,
   restartDoSingleRuntime,
   uniqueNs,
   setupIntegrationSuite,
   responseJson,
+  waitUntil,
+  wsHandshake,
 } from "./helpers/index.js";
 import {
   DO_WORKER,
   doVersionWorker,
   redisGetDoStorageId,
 } from "./helpers/durable-objects.js";
-import { redisKeys } from "./helpers/redis.js";
+import { redisKeys, redisSMembers } from "./helpers/redis.js";
 
 setupIntegrationSuite();
 
@@ -175,4 +181,87 @@ test("worker delete soft-deletes registered Durable Object SQLite storage", asyn
   const afterRedeploySecondBatchText = await afterRedeploySecondBatch.text();
   assert.equal(afterRedeploySecondBatch.status, 200, afterRedeploySecondBatchText);
   assert.equal(responseJson({ body: afterRedeploySecondBatchText }).storage, 1);
+});
+
+const DO_RETIRE_WORKER = readFileSync(
+  new URL("../../test-workers/do-retire/src/index.js", import.meta.url),
+  "utf8"
+);
+
+/** @param {string} ns @param {string} path */
+async function roomStatus(ns, path) {
+  const response = await gatewayFetch(ns, path);
+  const text = await response.text();
+  assert.equal(response.status, 200, text);
+  return responseJson({ body: text });
+}
+
+/** @param {string} ns @param {string} name */
+function roomRegistered(ns, name) {
+  const doStorageId = redisGetDoStorageId(ns, "rooms");
+  return redisSMembers(`do:objects:${encodeURIComponent(doStorageId)}`)
+    .some((member) => member.startsWith(`Room:${encodeURIComponent(name)}:`));
+}
+
+test("an alarm that empties an idle Durable Object deletes the object", async () => {
+  const ns = uniqueNs("do-retire-alarm");
+  await deployAndPromote(ns, "rooms", {
+    mainModule: "worker.js",
+    modules: { "worker.js": DO_RETIRE_WORKER },
+    bindings: { ROOM: { type: "do", className: "Room" } },
+  });
+
+  const written = await roomStatus(ns, "/rooms/write?name=idle&value=kept");
+  assert.equal(written.value, "kept");
+  assert.equal(roomRegistered(ns, "idle"), true);
+
+  await roomStatus(ns, "/rooms/expire?name=idle");
+  await waitUntil("idle object retirement", () => !roomRegistered(ns, "idle"), {
+    timeoutMs: 15_000,
+    intervalMs: 100,
+  });
+
+  const fresh = await roomStatus(ns, "/rooms/status?name=idle");
+  assert.equal(fresh.value, null);
+  assert.notEqual(fresh.instance, written.instance, "idFromName() reaches a fresh object");
+  assert.equal(roomRegistered(ns, "idle"), true);
+});
+
+test("a hibernated WebSocket keeps an emptied Durable Object until it closes", async () => {
+  const ns = uniqueNs("do-retire-socket");
+  await deployAndPromote(ns, "rooms", {
+    mainModule: "worker.js",
+    modules: { "worker.js": DO_RETIRE_WORKER },
+    bindings: { ROOM: { type: "do", className: "Room" } },
+  });
+
+  const { status, socket } = await wsHandshake(ns, "/rooms?name=busy");
+  let resetInstance;
+  try {
+    assert.equal(status, 101);
+    const reset = await roomStatus(ns, "/rooms/reset?name=busy");
+    resetInstance = reset.instance;
+    assert.equal(reset.sockets, 1);
+    await delay(500);
+    const kept = await roomStatus(ns, "/rooms/status?name=busy");
+    assert.equal(kept.instance, reset.instance, "an object holding a socket is not deleted");
+    assert.equal(roomRegistered(ns, "busy"), true);
+
+    const closed = readOneServerCloseFrame(socket, { timeoutMs: 8000 });
+    socket.write(encodeClientCloseFrame(1000, "done"));
+    await closed;
+  } finally {
+    socket.destroy();
+  }
+
+  await waitUntil("socket close observed", async () => (await roomStatus(ns, "/rooms/status?name=busy")).sockets === 0, {
+    timeoutMs: 8000,
+    intervalMs: 100,
+  });
+  await waitUntil("drained object retirement", () => !roomRegistered(ns, "busy"), {
+    timeoutMs: 8000,
+    intervalMs: 100,
+  });
+  const fresh = await roomStatus(ns, "/rooms/status?name=busy");
+  assert.notEqual(fresh.instance, resetInstance);
 });

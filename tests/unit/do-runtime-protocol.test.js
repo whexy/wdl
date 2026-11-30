@@ -413,6 +413,7 @@ test("builds forwarded Request for user durable object fetch", async () => {
         ...BASE_BODY.request.headers,
         "x-wdl-do-internal-alarm": "1",
         "x-wdl-do-internal-rpc": "1",
+        "x-wdl-do-internal-retire-probe": "1",
         "x-wdl-internal-auth": "platform-token",
       },
     },
@@ -425,6 +426,7 @@ test("builds forwarded Request for user durable object fetch", async () => {
   assert.equal(request.headers.get("content-type"), "text/plain");
   assert.equal(request.headers.get("x-wdl-do-internal-alarm"), null);
   assert.equal(request.headers.get("x-wdl-do-internal-rpc"), null);
+  assert.equal(request.headers.get("x-wdl-do-internal-retire-probe"), null);
   assert.equal(request.headers.get("x-wdl-internal-auth"), null);
   assert.equal(await request.text(), "hello");
 });

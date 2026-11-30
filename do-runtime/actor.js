@@ -1,12 +1,18 @@
 import { DurableObject } from "cloudflare:workers";
 import { loadDoWorkerCode } from "do-runtime-load";
-import { objectRegistryMember, rememberDoObject } from "do-runtime-object-registry";
+import {
+  forgetDoObject,
+  objectRegistryMember,
+  rememberDoObject,
+} from "do-runtime-object-registry";
 import {
   buildAlarmRequest,
   buildFacetName,
   buildForwardRequest,
+  buildRetireProbeRequest,
   buildRpcRequest,
   DO_OWNERSHIP_ERROR_CONTROL_HEADER,
+  DO_RETIRE_HINT_HEADER,
   DO_OWNERSHIP_CODE,
   doPlatformErrorResponse,
   DoRuntimeError,
@@ -44,6 +50,7 @@ const OBJECT_REGISTRY_MEMO_MAX_ENTRIES = 10_000;
  * @typedef {import("do-runtime-protocol").DoInvoke} DoInvoke
  * @typedef {{ ownerKey: string, hostId?: string, className?: string, ns: string, worker: string, doStorageId: string, taskId: string, endpoint: string, generation: number, leaseExpiresAt?: number }} DoOwner
  * @typedef {{ restartSequence: number }} FacetRegistration
+ * @typedef {{ inFlight: number, lastStart: number, candidateStart: number }} FacetActivity
  */
 
 export class WdlDoHostActor extends DurableObject {
@@ -53,6 +60,12 @@ export class WdlDoHostActor extends DurableObject {
   registeredObjectMembers;
   /** @type {boolean} */
   facetSessionPolicyTableReady;
+  /** @type {Map<string, FacetActivity>} entries exist only while dispatching or a candidate */
+  facetActivity;
+  /** @type {Map<string, Promise<void>>} */
+  retiringFacets;
+  /** @type {number} */
+  facetDispatchSequence;
 
   /**
    * @param {DurableObjectState} ctx
@@ -63,6 +76,19 @@ export class WdlDoHostActor extends DurableObject {
     this.facetWorkers = new Map();
     this.registeredObjectMembers = new Set();
     this.facetSessionPolicyTableReady = false;
+    this.facetActivity = new Map();
+    this.retiringFacets = new Map();
+    this.facetDispatchSequence = 0;
+  }
+
+  /** @param {DoInvoke} invoke @param {string | null} requestId */
+  facetFor(invoke, requestId) {
+    return this.ctx.facets.get(buildFacetName(invoke), () => ({
+      class: this.tenantWorker(invoke, requestId).getDurableObjectClass(invoke.className, {
+        props: invoke.props,
+      }),
+      id: invoke.objectName,
+    }));
   }
 
   /**
@@ -216,13 +242,8 @@ export class WdlDoHostActor extends DurableObject {
         }
         return await this.dispatchWithFence(invoke, async (owner) => {
           const requestId = request.headers.get("x-request-id") || null;
-          const facetName = this.rememberFacet(invoke, owner.taskId);
-          const facet = this.ctx.facets.get(facetName, () => ({
-            class: this.tenantWorker(invoke, requestId).getDurableObjectClass(invoke.className, {
-              props: invoke.props,
-            }),
-            id: invoke.objectName,
-          }));
+          this.rememberFacet(invoke, owner.taskId);
+          const facet = this.facetFor(invoke, requestId);
           return await facet.fetch(buildForwardRequest(invoke.request));
         });
       }
@@ -238,6 +259,7 @@ export class WdlDoHostActor extends DurableObject {
           this.facetWorkers.delete(facetName);
           this.deleteFacetRegistration(facetName);
           this.registeredObjectMembers.delete(objectRegistryMember(invoke));
+          await forgetDoObject(this.env, invoke);
           return Response.json({ ok: true });
         } finally {
           endInFlightDispatch();
@@ -246,13 +268,8 @@ export class WdlDoHostActor extends DurableObject {
       const invoke = /** @type {DoInvoke} */ (await readLocalActorInvokeRequest(request));
       return await this.dispatchWithFence(invoke, async (owner) => {
         const requestId = request.headers.get("x-request-id") || null;
-        const facetName = this.rememberFacet(invoke, owner.taskId);
-        const facet = this.ctx.facets.get(facetName, () => ({
-          class: this.tenantWorker(invoke, requestId).getDurableObjectClass(invoke.className, {
-            props: invoke.props,
-          }),
-          id: invoke.objectName,
-        }));
+        this.rememberFacet(invoke, owner.taskId);
+        const facet = this.facetFor(invoke, requestId);
         if (invoke.kind === "alarm") {
           return await facet.fetch(buildAlarmRequest(invoke.alarm, requestId));
         }
@@ -274,7 +291,21 @@ export class WdlDoHostActor extends DurableObject {
     if (!beginInFlightDispatch()) {
       throw new DoRuntimeError(503, DO_OWNERSHIP_CODE.TASK_DRAINING, "DO task is draining");
     }
+    const facetName = buildFacetName(invoke);
+    let started = 0;
+    let retireCandidate = false;
+    /** @type {Response} */
+    let response;
     try {
+      // A request racing retirement must reach the fresh facet that follows it.
+      for (
+        let retiring = this.retiringFacets.get(facetName);
+        retiring;
+        retiring = this.retiringFacets.get(facetName)
+      ) {
+        await retiring;
+      }
+      started = this.beginFacetDispatch(facetName);
       let fenced = await assertCurrentOwnerWithLeaseBudget(this.env, invoke.owner, {
         sessionPolicyInvoke: invoke,
         storageScope: invoke,
@@ -286,12 +317,119 @@ export class WdlDoHostActor extends DurableObject {
         });
       }
       const { owner, leaseRemainingMs } = fenced;
-      return withoutOwnershipErrorControlHeader(
-        await this.dispatchWithLeaseBudget(invoke, owner, leaseRemainingMs, run)
-      );
+      response = await this.dispatchWithLeaseBudget(invoke, owner, leaseRemainingMs, run);
+      if (response.headers.has(DO_RETIRE_HINT_HEADER)) {
+        retireCandidate = response.status !== 101;
+        if (retireCandidate) this.markRetireCandidate(facetName, started);
+      }
+      response = withoutPrivateResponseHeaders(response);
+    } finally {
+      if (started) this.endFacetDispatch(facetName);
+      endInFlightDispatch();
+    }
+    if (!retireCandidate) return response;
+    if (!response.body) {
+      this.retireFacetIfIdle(invoke, started);
+      return response;
+    }
+    // Retire only after the body is delivered; deleting the facet would cut it off.
+    const { readable, writable } = deliveryStream(response);
+    const retire = () => this.retireFacetIfIdle(invoke, started);
+    response.body.pipeTo(writable).then(retire, retire);
+    return rebuildResponseWithBody(response, readable);
+  }
+
+  /** @param {string} facetName */
+  beginFacetDispatch(facetName) {
+    this.facetDispatchSequence += 1;
+    const activity = this.facetActivity.get(facetName);
+    if (activity) {
+      activity.inFlight += 1;
+      activity.lastStart = this.facetDispatchSequence;
+    } else {
+      this.facetActivity.set(facetName, {
+        inFlight: 1,
+        lastStart: this.facetDispatchSequence,
+        candidateStart: 0,
+      });
+    }
+    return this.facetDispatchSequence;
+  }
+
+  /** @param {string} facetName */
+  endFacetDispatch(facetName) {
+    const activity = this.facetActivity.get(facetName);
+    if (!activity) return;
+    activity.inFlight -= 1;
+    if (activity.inFlight === 0 && activity.candidateStart === 0) this.facetActivity.delete(facetName);
+  }
+
+  /** @param {string} facetName @param {number} started */
+  markRetireCandidate(facetName, started) {
+    const activity = this.facetActivity.get(facetName);
+    if (activity) activity.candidateStart = started;
+  }
+
+  /**
+   * Starts retirement when the candidate dispatch is still the latest one for its facet
+   * and nothing else is in flight. Later dispatches wait for the retirement to settle.
+   * @param {DoInvoke} invoke
+   * @param {number} started
+   */
+  retireFacetIfIdle(invoke, started) {
+    const facetName = buildFacetName(invoke);
+    const activity = this.facetActivity.get(facetName);
+    if (!activity || activity.candidateStart !== started) return;
+    activity.candidateStart = 0;
+    if (activity.inFlight > 0) return;
+    this.facetActivity.delete(facetName);
+    if (activity.lastStart !== started || this.retiringFacets.has(facetName)) return;
+    const retiring = this.retireFacet(invoke, facetName).finally(() => {
+      if (this.retiringFacets.get(facetName) === retiring) this.retiringFacets.delete(facetName);
+    });
+    this.retiringFacets.set(facetName, retiring);
+  }
+
+  /**
+   * Deletes an object that emptied itself through deleteAll(). The facet's own probe is
+   * the final emptiness/idle check; the owner fence keeps a stale task from deleting a
+   * file that a newer owner may be using on shared storage.
+   * @param {DoInvoke} invoke
+   * @param {string} facetName
+   * @returns {Promise<void>}
+   */
+  async retireFacet(invoke, facetName) {
+    if (!beginInFlightDispatch()) return;
+    const member = objectRegistryMember(invoke);
+    try {
+      await assertCurrentOwnerWithLeaseBudget(this.env, invoke.owner, { storageScope: invoke });
+      const probe = await this.facetFor(invoke, null).fetch(buildRetireProbeRequest());
+      const verdict = await probe.json().catch(() => null);
+      if (verdict?.retire !== true) return;
+      this.ctx.facets.delete(facetName);
+      this.facetWorkers.delete(facetName);
+      this.deleteFacetRegistration(facetName);
+      this.registeredObjectMembers.delete(member);
+    } catch (err) {
+      log("warn", "do_object_retire_failed", {
+        member,
+        worker_id: invoke.workerId,
+        ...formatError(err),
+      });
+      return;
     } finally {
       endInFlightDispatch();
     }
+    try {
+      await forgetDoObject(this.env, invoke);
+    } catch (err) {
+      log("warn", "do_object_registry_forget_failed", {
+        member,
+        worker_id: invoke.workerId,
+        ...formatError(err),
+      });
+    }
+    log("info", "do_object_retired", { member, worker_id: invoke.workerId });
   }
 
   /**
@@ -367,11 +505,33 @@ export class WdlDoHostActor extends DurableObject {
 }
 
 /** @param {Response} response */
-function withoutOwnershipErrorControlHeader(response) {
-  if (!response.headers.has(DO_OWNERSHIP_ERROR_CONTROL_HEADER)) return response;
+function withoutPrivateResponseHeaders(response) {
+  if (
+    !response.headers.has(DO_OWNERSHIP_ERROR_CONTROL_HEADER) &&
+    !response.headers.has(DO_RETIRE_HINT_HEADER)
+  ) return response;
   const headers = new Headers(response.headers);
   headers.delete(DO_OWNERSHIP_ERROR_CONTROL_HEADER);
+  headers.delete(DO_RETIRE_HINT_HEADER);
   return rebuildResponseWithHeaders(response, headers);
+}
+
+/** @param {Response} response */
+function deliveryStream(response) {
+  const declared = response.headers.get("content-length");
+  const length = declared === null ? Number.NaN : Number(declared);
+  // Keeps a declared Content-Length that a plain TransformStream would drop.
+  if (Number.isSafeInteger(length) && length >= 0) return new FixedLengthStream(length);
+  return new TransformStream();
+}
+
+/** @param {Response} response @param {ReadableStream} body */
+function rebuildResponseWithBody(response, body) {
+  return new Response(body, {
+    status: response.status,
+    statusText: response.statusText,
+    headers: response.headers,
+  });
 }
 
 /**
