@@ -78,6 +78,7 @@ export {
   DO_OWNERSHIP_ERROR_CONTROL_HEADER,
   DO_RETIRE_HINT_HEADER,
   DoRuntimeError,
+  buildAlarmRequest,
   buildRetireProbeRequest,
   buildRpcRequest,
   doPlatformErrorResponse,
@@ -85,7 +86,6 @@ export {
 export function buildFacetName(invoke) {
   return [invoke.className, invoke.objectName].join(":");
 }
-export function buildAlarmRequest() { throw new Error("unexpected alarm request"); }
 export function buildForwardRequest(request) {
   return new Request(request.url, {
     method: request.method,

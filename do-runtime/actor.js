@@ -42,6 +42,8 @@ const CREATE_FACET_SESSION_POLICY_TABLE =
   "PRIMARY KEY (facet_name, task_id))";
 const FACET_REGISTRATION_CACHE_MAX_ENTRIES = 10_000;
 const OBJECT_REGISTRY_MEMO_MAX_ENTRIES = 10_000;
+const FACET_GENERATION_CACHE_MAX_ENTRIES = 10_000;
+const RETIRE_PROBE_TIMEOUT_MS = 5_000;
 
 /**
  * @typedef {{ LOADER: { get(key: string, loader: () => Promise<unknown>): DoWorkerStub } }} DoEnv
@@ -66,6 +68,12 @@ export class WdlDoHostActor extends DurableObject {
   retiringFacets;
   /** @type {number} */
   facetDispatchSequence;
+  /** @type {Map<string, number>} facet name -> owner generation it last ran under */
+  facetGenerations;
+  /** @type {number | null} */
+  firstOwnerGeneration;
+  /** @type {boolean} */
+  ownerGenerationChanged;
 
   /**
    * @param {DurableObjectState} ctx
@@ -79,6 +87,37 @@ export class WdlDoHostActor extends DurableObject {
     this.facetActivity = new Map();
     this.retiringFacets = new Map();
     this.facetDispatchSequence = 0;
+    this.facetGenerations = new Map();
+    this.firstOwnerGeneration = null;
+    this.ownerGenerationChanged = false;
+  }
+
+  /**
+   * A native facet that ran under an earlier ownership of this shard may predate
+   * another task's writes or deletion of its SQLite file, so it is rebuilt before
+   * use. Once ownership has moved, a facet whose generation was evicted from the
+   * bounded memo is treated the same way.
+   * @param {string} facetName
+   * @param {number} generation
+   */
+  fenceFacetGeneration(facetName, generation) {
+    if (this.firstOwnerGeneration === null) this.firstOwnerGeneration = generation;
+    else if (generation !== this.firstOwnerGeneration) this.ownerGenerationChanged = true;
+    const known = this.facetGenerations.get(facetName);
+    if (known === generation) return;
+    if (known !== undefined || this.ownerGenerationChanged) {
+      this.ctx.facets.abort(facetName, new Error("Durable Object owner changed"));
+      log("info", "do_facet_owner_generation_reset", {
+        facet_name: facetName,
+        generation,
+      });
+    }
+    this.facetGenerations.delete(facetName);
+    this.facetGenerations.set(facetName, generation);
+    if (this.facetGenerations.size > FACET_GENERATION_CACHE_MAX_ENTRIES) {
+      const oldest = this.facetGenerations.keys().next().value;
+      if (oldest !== undefined) this.facetGenerations.delete(oldest);
+    }
   }
 
   /** @param {DoInvoke} invoke @param {string | null} requestId */
@@ -242,7 +281,8 @@ export class WdlDoHostActor extends DurableObject {
         }
         return await this.dispatchWithFence(invoke, async (owner) => {
           const requestId = request.headers.get("x-request-id") || null;
-          this.rememberFacet(invoke, owner.taskId);
+          const facetName = this.rememberFacet(invoke, owner.taskId);
+          this.fenceFacetGeneration(facetName, owner.generation);
           const facet = this.facetFor(invoke, requestId);
           return await facet.fetch(buildForwardRequest(invoke.request));
         });
@@ -259,6 +299,7 @@ export class WdlDoHostActor extends DurableObject {
           this.facetWorkers.delete(facetName);
           this.deleteFacetRegistration(facetName);
           this.registeredObjectMembers.delete(objectRegistryMember(invoke));
+          this.facetGenerations.delete(facetName);
           await forgetDoObject(this.env, invoke);
           return Response.json({ ok: true });
         } finally {
@@ -268,7 +309,8 @@ export class WdlDoHostActor extends DurableObject {
       const invoke = /** @type {DoInvoke} */ (await readLocalActorInvokeRequest(request));
       return await this.dispatchWithFence(invoke, async (owner) => {
         const requestId = request.headers.get("x-request-id") || null;
-        this.rememberFacet(invoke, owner.taskId);
+        const facetName = this.rememberFacet(invoke, owner.taskId);
+        this.fenceFacetGeneration(facetName, owner.generation);
         const facet = this.facetFor(invoke, requestId);
         if (invoke.kind === "alarm") {
           return await facet.fetch(buildAlarmRequest(invoke.alarm, requestId));
@@ -318,25 +360,25 @@ export class WdlDoHostActor extends DurableObject {
       }
       const { owner, leaseRemainingMs } = fenced;
       response = await this.dispatchWithLeaseBudget(invoke, owner, leaseRemainingMs, run);
-      if (response.headers.has(DO_RETIRE_HINT_HEADER)) {
-        retireCandidate = response.status !== 101;
-        if (retireCandidate) this.markRetireCandidate(facetName, started);
+      // Only shim-built alarm responses can carry a real hint; tenant fetch and RPC
+      // responses never start retirement.
+      if (invoke.kind === "alarm" && response.headers.has(DO_RETIRE_HINT_HEADER)) {
+        retireCandidate = true;
+        this.markRetireCandidate(facetName, started);
+        // The small JSON body must be read before deletion aborts the facet.
+        response = new Response(await response.arrayBuffer(), {
+          status: response.status,
+          statusText: response.statusText,
+          headers: response.headers,
+        });
       }
       response = withoutPrivateResponseHeaders(response);
     } finally {
       if (started) this.endFacetDispatch(facetName);
       endInFlightDispatch();
     }
-    if (!retireCandidate) return response;
-    if (!response.body) {
-      this.retireFacetIfIdle(invoke, started);
-      return response;
-    }
-    // Retire only after the body is delivered; deleting the facet would cut it off.
-    const { readable, writable } = deliveryStream(response);
-    const retire = () => this.retireFacetIfIdle(invoke, started);
-    response.body.pipeTo(writable).then(retire, retire);
-    return rebuildResponseWithBody(response, readable);
+    if (retireCandidate) this.retireFacetIfIdle(invoke, started);
+    return response;
   }
 
   /** @param {string} facetName */
@@ -401,13 +443,22 @@ export class WdlDoHostActor extends DurableObject {
   async retireFacet(invoke, facetName) {
     if (!beginInFlightDispatch()) return;
     const member = objectRegistryMember(invoke);
+    // Set while the facet may have answered yes and now refuses storage writes.
+    let lockedOut = false;
     try {
       await assertCurrentOwnerWithLeaseBudget(this.env, invoke.owner, { storageScope: invoke });
-      const probe = await this.facetFor(invoke, null).fetch(buildRetireProbeRequest());
-      const verdict = await probe.json().catch(() => null);
-      if (verdict?.retire !== true) return;
+      lockedOut = true;
+      const confirmed = await this.probeRetirement(invoke);
+      if (!confirmed) {
+        lockedOut = false;
+        return;
+      }
+      // The probe awaited the facet, so ownership is re-checked right before unlinking.
+      await assertCurrentOwnerWithLeaseBudget(this.env, invoke.owner, { storageScope: invoke });
       this.ctx.facets.delete(facetName);
+      lockedOut = false;
       this.facetWorkers.delete(facetName);
+      this.facetGenerations.delete(facetName);
       this.deleteFacetRegistration(facetName);
       this.registeredObjectMembers.delete(member);
     } catch (err) {
@@ -418,6 +469,7 @@ export class WdlDoHostActor extends DurableObject {
       });
       return;
     } finally {
+      if (lockedOut) this.ctx.facets.abort(facetName, new Error("Durable Object retirement stopped"));
       endInFlightDispatch();
     }
     try {
@@ -430,6 +482,24 @@ export class WdlDoHostActor extends DurableObject {
       });
     }
     log("info", "do_object_retired", { member, worker_id: invoke.workerId });
+  }
+
+  /** @param {DoInvoke} invoke */
+  async probeRetirement(invoke) {
+    let timer = null;
+    const deadline = new Promise((_resolve, reject) => {
+      timer = setTimeout(() => reject(new Error("retirement probe timed out")), RETIRE_PROBE_TIMEOUT_MS);
+    });
+    try {
+      const probe = await Promise.race([
+        this.facetFor(invoke, null).fetch(buildRetireProbeRequest()),
+        deadline,
+      ]);
+      const verdict = await Promise.race([probe.json().catch(() => null), deadline]);
+      return verdict?.retire === true;
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
   }
 
   /**
@@ -514,24 +584,6 @@ function withoutPrivateResponseHeaders(response) {
   headers.delete(DO_OWNERSHIP_ERROR_CONTROL_HEADER);
   headers.delete(DO_RETIRE_HINT_HEADER);
   return rebuildResponseWithHeaders(response, headers);
-}
-
-/** @param {Response} response */
-function deliveryStream(response) {
-  const declared = response.headers.get("content-length");
-  const length = declared === null ? Number.NaN : Number(declared);
-  // Keeps a declared Content-Length that a plain TransformStream would drop.
-  if (Number.isSafeInteger(length) && length >= 0) return new FixedLengthStream(length);
-  return new TransformStream();
-}
-
-/** @param {Response} response @param {ReadableStream} body */
-function rebuildResponseWithBody(response, body) {
-  return new Response(body, {
-    status: response.status,
-    statusText: response.statusText,
-    headers: response.headers,
-  });
 }
 
 /**

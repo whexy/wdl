@@ -1949,13 +1949,20 @@ const RETIRE_HINT_HEADER = "x-wdl-do-internal-retire-hint";
 function retirementRoom(storage) {
   /** @type {unknown[]} */
   const sockets = [];
+  /** @type {{ alarm: string, timers: Array<() => Promise<unknown>> }} */
+  const plan = { alarm: "delete-all", timers: [] };
   class Room {
     /** @param {any} ctx */
     constructor(ctx) {
       this.ctx = ctx;
+      this.sql = ctx.storage.sql;
     }
     async alarm() {
-      await this.ctx.storage.deleteAll();
+      if (plan.alarm === "noop") return;
+      await this.ctx.storage.deleteAll(plan.alarm === "keep-alarm" ? { deleteAlarm: false } : undefined);
+      if (plan.alarm === "write-after") await this.ctx.storage.put("key", "value");
+      if (plan.alarm === "sql-after") this.sql.exec("CREATE TABLE late (id INTEGER)");
+      if (plan.alarm === "timer") plan.timers.push(() => this.ctx.storage.put("late", "value"));
     }
     /** @param {Request} request */
     async fetch(request) {
@@ -1964,13 +1971,13 @@ function retirementRoom(storage) {
         await this.ctx.storage.deleteAll();
         return new Response("reset");
       }
-      if (pathname === "/write") {
-        await this.ctx.storage.put("key", "value");
-        return new Response("written");
-      }
       if (pathname === "/accept") {
         this.ctx.acceptWebSocket({});
         return { status: 101 };
+      }
+      if (pathname === "/accept-only") {
+        this.ctx.acceptWebSocket({});
+        return new Response("accepted", { status: 500 });
       }
       if (pathname === "/upgrade") return { status: 101 };
       return new Response("ok");
@@ -1988,6 +1995,11 @@ function retirementRoom(storage) {
   const instance = new Wrapped(ctx, { __WDL_DO_ALARMS__: makeDoAlarmBinding([]) });
   /** @param {string} pathname */
   const fetchPath = (pathname) => instance.fetch(new Request(`https://room.example${pathname}`));
+  const alarm = (/** @type {string} */ token) => instance.fetch(new Request("https://do.internal/__wdl_alarm", {
+    method: "POST",
+    headers: { "x-wdl-do-internal-alarm": "1" },
+    body: JSON.stringify({ token, retryCount: 0 }),
+  }));
   const probe = async () => {
     const response = await instance.fetch(new Request("https://do.internal/__wdl_retire_probe", {
       method: "POST",
@@ -1995,85 +2007,103 @@ function retirementRoom(storage) {
     }));
     return (await response.json()).retire;
   };
-  return { instance, sockets, fetchPath, probe };
+  return { instance, sockets, plan, fetchPath, alarm, probe };
 }
 
-test("DO alarm shim: deleteAll arms retirement and the probe confirms an empty idle object", async () => {
-  const { storage } = makeDoAlarmStorage();
-  const room = retirementRoom(storage);
-
-  const untouched = await room.fetchPath("/");
-  assert.equal(untouched.headers.get(RETIRE_HINT_HEADER), null);
-  assert.equal(await room.probe(), false, "objects that never called deleteAll() keep their instance");
-
-  const reset = await room.fetchPath("/reset");
-  assert.equal(await reset.text(), "reset");
-  assert.equal(reset.headers.get(RETIRE_HINT_HEADER), "1");
-  assert.equal(await room.probe(), true);
-});
-
-test("DO alarm shim: alarm-driven deleteAll hints the alarm response", async () => {
-  const { storage, state } = makeDoAlarmStorage({
+/** @param {string} token */
+function dueAlarmStorage(token) {
+  return makeDoAlarmStorage({
     scheduled_time: Date.now() - 1000,
     retry_count: 0,
     in_flight: 0,
-    token: "idle-token",
+    token,
   });
+}
+
+test("DO alarm shim: an alarm that empties an idle object hints and the probe confirms it", async () => {
+  const { storage, state } = dueAlarmStorage("idle-token");
   const room = retirementRoom(storage);
 
-  const response = await room.instance.fetch(new Request("https://do.internal/__wdl_alarm", {
-    method: "POST",
-    headers: { "x-wdl-do-internal-alarm": "1" },
-    body: JSON.stringify({ token: "idle-token", retryCount: 0 }),
-  }));
+  const response = await room.alarm("idle-token");
 
   assert.equal(response.headers.get(RETIRE_HINT_HEADER), "1");
   await assertJsonResponse(response, 200, { ok: true });
   assert.equal(state.row, null);
   assert.equal(await room.probe(), true);
+  assert.throws(() => room.instance.ctx.storage.put("late", "value"), /being deleted/);
+  assert.throws(() => room.instance.sql.exec("SELECT 1"), /being deleted/);
 });
 
-test("DO alarm shim: data written after deleteAll disarms retirement", async () => {
+test("DO alarm shim: deleteAll outside alarm() never arms retirement", async () => {
   const { storage } = makeDoAlarmStorage();
   const room = retirementRoom(storage);
 
-  await room.fetchPath("/reset");
-  await room.fetchPath("/write");
+  const reset = await room.fetchPath("/reset");
+  assert.equal(reset.headers.get(RETIRE_HINT_HEADER), null);
   assert.equal(await room.probe(), false);
-  const after = await room.fetchPath("/");
-  assert.equal(after.headers.get(RETIRE_HINT_HEADER), null);
+  await room.instance.ctx.storage.put("still", "writable");
 });
 
-test("DO alarm shim: a pending alarm keeps an emptied object", async () => {
-  const { storage, state } = makeDoAlarmStorage();
+test("DO alarm shim: storage writes after deleteAll in alarm() disarm retirement", async () => {
+  for (const mode of ["write-after", "sql-after", "keep-alarm"]) {
+    const { storage } = dueAlarmStorage(`${mode}-token`);
+    const room = retirementRoom(storage);
+    room.plan.alarm = mode;
+
+    const response = await room.alarm(`${mode}-token`);
+
+    assert.equal(response.headers.get(RETIRE_HINT_HEADER), null, mode);
+    assert.equal(await room.probe(), false, mode);
+  }
+});
+
+test("DO alarm shim: late work after the alarm disarms retirement before the probe", async () => {
+  const { storage } = dueAlarmStorage("timer-token");
   const room = retirementRoom(storage);
+  room.plan.alarm = "timer";
 
-  await room.fetchPath("/reset");
-  state.row = { scheduled_time: Date.now() + 60_000, retry_count: 0, in_flight: 0, token: "later" };
+  const response = await room.alarm("timer-token");
+  assert.equal(response.headers.get(RETIRE_HINT_HEADER), "1");
+  await room.plan.timers[0]();
+
   assert.equal(await room.probe(), false);
 });
 
-test("DO alarm shim: hibernatable sockets block retirement until they close", async () => {
-  const { storage } = makeDoAlarmStorage();
+test("DO alarm shim: hibernatable sockets block retirement", async () => {
+  const { storage } = dueAlarmStorage("socket-token");
   const room = retirementRoom(storage);
 
   await room.fetchPath("/accept");
-  const reset = await room.fetchPath("/reset");
-  assert.equal(reset.headers.get(RETIRE_HINT_HEADER), null);
-  assert.equal(await room.probe(), false);
+  const response = await room.alarm("socket-token");
 
-  room.sockets.length = 0;
-  const idle = await room.fetchPath("/");
-  assert.equal(idle.headers.get(RETIRE_HINT_HEADER), "1", "deleteAll() stays armed while sockets drain");
-  assert.equal(await room.probe(), true);
+  assert.equal(response.headers.get(RETIRE_HINT_HEADER), null);
+  assert.equal(await room.probe(), false);
 });
 
-test("DO alarm shim: an in-memory WebSocket upgrade pins the instance", async () => {
-  const { storage } = makeDoAlarmStorage();
+test("DO alarm shim: an in-memory upgrade pins the instance even after a surplus accept", async () => {
+  const { storage } = dueAlarmStorage("pinned-token");
   const room = retirementRoom(storage);
 
+  await room.fetchPath("/accept-only");
+  room.sockets.length = 0;
   await room.fetchPath("/upgrade");
-  const reset = await room.fetchPath("/reset");
-  assert.equal(reset.headers.get(RETIRE_HINT_HEADER), null);
+  const response = await room.alarm("pinned-token");
+
+  assert.equal(response.headers.get(RETIRE_HINT_HEADER), null);
   assert.equal(await room.probe(), false);
+});
+
+test("DO alarm shim: a stray alarm that recreated an empty object is a retirement candidate", async () => {
+  const { storage } = makeDoAlarmStorage();
+  const fresh = retirementRoom(storage);
+
+  const ignored = await fresh.alarm("stale-token");
+  assert.equal(ignored.headers.get(RETIRE_HINT_HEADER), "1");
+  await assertJsonResponse(ignored, 200, { ok: true, ignored: true });
+  assert.equal(await fresh.probe(), true);
+
+  const used = retirementRoom(makeDoAlarmStorage().storage);
+  await used.fetchPath("/");
+  const stray = await used.alarm("stale-token");
+  assert.equal(stray.headers.get(RETIRE_HINT_HEADER), null, "an instance that served requests keeps running");
 });

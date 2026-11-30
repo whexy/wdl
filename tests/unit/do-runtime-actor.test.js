@@ -778,20 +778,26 @@ test("DO host actor strips tenant-supplied ownership error control markers", asy
 const RETIRE_HINT = "x-wdl-do-internal-retire-hint";
 
 /**
- * @param {{ verdict?: boolean, response?: () => Response }} [options]
+ * @param {{ verdict?: boolean, generation?: number }} [options]
  */
-function retiringFacetHost({ verdict = true, response } = {}) {
+function retiringFacetHost({ verdict = true } = {}) {
   const host = actor();
   /** @type {string[]} */
   const calls = [];
+  const hinted = () => Response.json({ ok: true }, { headers: { [RETIRE_HINT]: "1" } });
   const facet = {
-    async fetch(/** @type {Request} */ request) {
+    /** @type {(request: Request) => Promise<Response>} */
+    async fetch(request) {
       if (request.headers.get("x-wdl-do-internal-retire-probe") === "1") {
         calls.push("probe");
         return Response.json({ retire: verdict });
       }
+      if (request.headers.get("x-wdl-do-internal-alarm") === "1") {
+        calls.push("alarm");
+        return hinted();
+      }
       calls.push(new URL(request.url).pathname);
-      return response ? response() : new Response(null, { status: 204, headers: { [RETIRE_HINT]: "1" } });
+      return hinted();
     },
   };
   let facetGets = 0;
@@ -800,81 +806,100 @@ function retiringFacetHost({ verdict = true, response } = {}) {
     return facet;
   };
   markObjectRegistered(host);
-  /** @param {string} [path] */
-  const dispatch = (path = "/reset") => {
-    const request = invoke({
-      kind: "fetch",
-      props: {},
-      request: { method: "GET", url: `https://tenant.example${path}`, headers: [] },
-    });
-    harness.actorInvokes.push(request);
+  /** @param {number} [generation] */
+  const owner = (generation = 7) => ({ ...invoke().owner, generation, leaseRemainingMs: 60_000 });
+  /** @param {Record<string, unknown>} [overrides] */
+  const send = (overrides) => {
+    harness.actorInvokes.push(invoke({ props: {}, ...overrides }));
     return host.fetch(new Request("http://actor.test/invoke", { method: "POST" }));
   };
-  const owner = { ...invoke().owner, leaseRemainingMs: 60_000 };
-  return { host, calls, dispatch, owner, facetGets: () => facetGets };
+  const alarm = () => send({ kind: "alarm", alarm: { token: "t", retryCount: 0 } });
+  /** @param {string} path */
+  const fetchPath = (path) => send({
+    kind: "fetch",
+    request: { method: "GET", url: `https://tenant.example${path}`, headers: [] },
+  });
+  return { host, facet, calls, alarm, fetchPath, owner, facetGets: () => facetGets };
 }
 
-test("DO host actor: an object that emptied itself is deleted after its dispatch", async () => {
-  const { host, calls, dispatch, owner } = retiringFacetHost();
-  harness.assertResponses = [owner, owner];
+test("DO host actor: an alarm that empties its object deletes it after re-checking the owner", async () => {
+  const { host, calls, alarm, owner } = retiringFacetHost();
+  harness.assertResponses = [owner(), owner(), owner()];
 
-  const response = await dispatch();
+  const response = await alarm();
 
-  assert.equal(response.status, 204);
   assert.equal(response.headers.get(RETIRE_HINT), null, "the hint never leaves do-runtime");
+  await assertJsonResponse(response, 200, { ok: true });
   await waitUntil("facet retirement", () => harness.forgotten.length === 1, { timeoutMs: 1000, intervalMs: 1 });
-  assert.deepEqual(calls, ["/reset", "probe"]);
+  assert.deepEqual(calls, ["alarm", "probe"]);
   assert.deepEqual(harness.deletedFacets, ["Room:alice"]);
-  assert.equal(harness.assertCalls, 2, "retirement re-checks the owner fence");
+  assert.equal(harness.assertCalls, 3, "the owner fence is checked before and after the probe");
+  assert.deepEqual(harness.aborts, []);
   assert.equal(host.registeredObjectMembers.has("Room:alice"), false);
   assert.equal(host.retiringFacets.size, 0);
   assert.equal(host.facetActivity.size, 0);
   assert.equal(harness.inFlight, 0);
 });
 
-test("DO host actor: a negative probe keeps the object", async () => {
-  const { host, calls, dispatch, owner } = retiringFacetHost({ verdict: false });
-  harness.assertResponses = [owner, owner];
+test("DO host actor: tenant fetch and RPC responses cannot start retirement", async () => {
+  const { calls, fetchPath, owner } = retiringFacetHost();
+  harness.assertResponses = [owner()];
 
-  await dispatch();
+  const response = await fetchPath("/forged");
+  await delay(5);
+
+  assert.equal(response.headers.get(RETIRE_HINT), null);
+  assert.deepEqual(calls, ["/forged"]);
+  assert.equal(harness.assertCalls, 1);
+  assert.deepEqual(harness.deletedFacets, []);
+});
+
+test("DO host actor: a negative probe keeps the object running", async () => {
+  const { host, calls, alarm, owner } = retiringFacetHost({ verdict: false });
+  harness.assertResponses = [owner(), owner()];
+
+  await alarm();
   await waitUntil("probe", () => calls.includes("probe"), { timeoutMs: 1000, intervalMs: 1 });
   await waitUntil("retirement settled", () => host.retiringFacets.size === 0, { timeoutMs: 1000, intervalMs: 1 });
 
   assert.deepEqual(harness.deletedFacets, []);
+  assert.deepEqual(harness.aborts, []);
   assert.deepEqual(harness.forgotten, []);
 });
 
+test("DO host actor: losing the owner fence after a yes probe rebuilds the facet instead", async () => {
+  const { host, alarm, owner } = retiringFacetHost();
+  harness.assertResponses = [owner(), owner(), new Error("stale owner")];
+
+  await alarm();
+  await waitUntil("retirement settled", () => harness.aborts.length === 1, { timeoutMs: 1000, intervalMs: 1 });
+
+  assert.deepEqual(harness.deletedFacets, []);
+  assert.equal(harness.aborts[0].name, "Room:alice");
+  assert.deepEqual(harness.forgotten, []);
+  assert.equal(host.retiringFacets.size, 0);
+  assert.equal(harness.inFlight, 0);
+});
+
 test("DO host actor: a concurrent dispatch to the same object prevents retirement", async () => {
-  const { host, calls, owner } = retiringFacetHost();
+  const { host, facet, calls, alarm, fetchPath, owner } = retiringFacetHost();
   /** @type {() => void} */
   let releaseSlow = () => {};
   const slowDone = new Promise((resolve) => { releaseSlow = () => resolve(undefined); });
-  const facet = {
-    async fetch(/** @type {Request} */ request) {
-      const path = new URL(request.url).pathname;
-      calls.push(path);
-      if (path === "/slow") {
-        await slowDone;
-        return new Response("slow");
-      }
-      return new Response(null, { status: 204, headers: { [RETIRE_HINT]: "1" } });
-    },
+  const original = facet.fetch;
+  facet.fetch = async (/** @type {Request} */ request) => {
+    if (new URL(request.url).pathname === "/slow") {
+      calls.push("/slow");
+      await slowDone;
+      return new Response("slow");
+    }
+    return await original(request);
   };
-  host.ctx.facets.get = () => facet;
-  harness.assertResponses = [owner, owner];
-  /** @param {string} path */
-  const send = (path) => {
-    harness.actorInvokes.push(invoke({
-      kind: "fetch",
-      props: {},
-      request: { method: "GET", url: `https://tenant.example${path}`, headers: [] },
-    }));
-    return host.fetch(new Request("http://actor.test/invoke", { method: "POST" }));
-  };
+  harness.assertResponses = [owner(), owner()];
 
-  const slow = send("/slow");
+  const slow = fetchPath("/slow");
   await waitUntil("slow dispatch started", () => calls.includes("/slow"), { timeoutMs: 1000, intervalMs: 1 });
-  await send("/reset");
+  await alarm();
   releaseSlow();
   assert.equal(await (await slow).text(), "slow");
   await delay(5);
@@ -885,58 +910,38 @@ test("DO host actor: a concurrent dispatch to the same object prevents retiremen
 });
 
 test("DO host actor: a dispatch racing retirement reaches a fresh facet", async () => {
-  const { calls, dispatch, owner, facetGets } = retiringFacetHost();
+  const { calls, alarm, fetchPath, owner, facetGets } = retiringFacetHost();
   /** @type {(value: unknown) => void} */
   let releaseFence = () => {};
   const retireFence = new Promise((resolve) => { releaseFence = resolve; });
   // The racing dispatch re-registers the object, so it re-checks its fence once more.
-  harness.assertResponses = [owner, retireFence, owner, owner];
+  harness.assertResponses = [owner(), retireFence, owner(), owner(), owner()];
 
-  await dispatch("/reset");
+  await alarm();
   await waitUntil("retirement fence", () => harness.assertCalls === 2, { timeoutMs: 1000, intervalMs: 1 });
-  const racing = dispatch("/after");
+  const racing = fetchPath("/after");
   await delay(5);
-  assert.deepEqual(calls, ["/reset"], "the racing dispatch waits for retirement");
+  assert.deepEqual(calls, ["alarm"], "the racing dispatch waits for retirement");
 
-  releaseFence(owner);
+  releaseFence(owner());
   const response = await racing;
 
-  assert.equal(response.status, 204);
-  assert.deepEqual(calls, ["/reset", "probe", "/after"]);
+  assert.equal(response.status, 200);
+  assert.deepEqual(calls, ["alarm", "probe", "/after"]);
   assert.deepEqual(harness.deletedFacets, ["Room:alice"]);
   assert.equal(harness.forgotten.length, 1);
   assert.equal(harness.remembered.length, 1, "registry SADD for the fresh object follows the SREM");
   assert.equal(facetGets(), 3, "the racing dispatch looks the facet up after deletion");
 });
 
-test("DO host actor: retirement waits until the hinted response body is consumed", async () => {
-  const { calls, dispatch, owner } = retiringFacetHost({
-    response: () => new Response("goodbye", { headers: { [RETIRE_HINT]: "1" } }),
-  });
-  harness.assertResponses = [owner, owner];
+test("DO host actor: a facet from an earlier ownership of the shard is rebuilt", async () => {
+  const { fetchPath, owner } = retiringFacetHost();
+  harness.assertResponses = [owner(7), owner(7), owner(9)];
 
-  const response = await dispatch();
-  await delay(5);
-  assert.deepEqual(calls, ["/reset"]);
-  assert.equal(await response.text(), "goodbye");
-  await waitUntil("facet retirement", () => harness.deletedFacets.length === 1, { timeoutMs: 1000, intervalMs: 1 });
-  assert.deepEqual(calls, ["/reset", "probe"]);
-});
+  await fetchPath("/first");
+  await fetchPath("/second");
+  assert.deepEqual(harness.aborts, []);
+  await fetchPath("/after-takeover");
 
-test("DO host actor: a WebSocket upgrade response never starts retirement", async () => {
-  const { host, dispatch, owner } = retiringFacetHost({
-    response: () => {
-      const response = new Response(null, { headers: { [RETIRE_HINT]: "1" } });
-      Object.defineProperty(response, "status", { value: 101 });
-      return response;
-    },
-  });
-  harness.assertResponses = [owner];
-
-  await dispatch();
-  await delay(5);
-
-  assert.equal(harness.assertCalls, 1);
-  assert.deepEqual(harness.deletedFacets, []);
-  assert.equal(host.facetActivity.size, 0);
+  assert.deepEqual(harness.aborts.map(({ name }) => name), ["Room:alice"]);
 });

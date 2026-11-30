@@ -84,6 +84,9 @@ worker-delete-lock:<ns>:<name>  String EX 30, per-worker delete critical-section
 do:owner:scope:<encoded scope>  String EX, authoritative DO owner lease
 do:owner:scope:<encoded scope>:generation
                                 String, monotonic DO owner generation counter
+do:objects:<doStorageId>        Set, best-effort registry of observed DO objects;
+                                do-runtime adds members and removes them on object
+                                retirement or storage delete; control reads it
 worker-version-referrers:<ns>:<name>:<version>
                                 Set, canonical JSON version-pinned caller refs
 hosts:<ns>                      Set, declared operator host intent

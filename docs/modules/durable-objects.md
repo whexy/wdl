@@ -185,43 +185,6 @@ The WDL-specific `deleteAlarm:false` option preserves the local/backend alarm; o
 strengthen this contract. Private facet deletion remains the authoritative platform
 cleanup path.
 
-## Object Retirement
-
-An object that empties itself is deleted, matching Cloudflare, where an object with no
-stored data and no alarm does not exist. A successful `ctx.storage.deleteAll()` arms the
-facet instance that called it. When a dispatch to an armed instance finishes, the
-instance holds no hibernatable WebSocket, and it has never returned a WebSocket upgrade
-that it did not pass to `ctx.acceptWebSocket()`, the shim marks the response with a
-private hint. The host actor strips the hint. After that response's body is consumed,
-and if no other dispatch to the object is in flight or has started since, the host
-retires the object:
-
-1. It re-checks the owner fence, as the private storage-delete path does, so a stale
-   task cannot delete a database that a newer owner is using on shared storage.
-2. It sends the facet a private probe. The shim answers yes only if the instance is
-   still armed and idle and storage is empty: no KV key, no tenant SQL object, and no
-   alarm row. Finding data disarms the instance; another `deleteAll()` re-arms it.
-3. On yes, it deletes the facet with `ctx.facets.delete()`, which removes its SQLite
-   database, drops the facet's session-policy rows, and then removes the member from
-   `do:objects:<doStorageId>`.
-
-Dispatches that reach the object during retirement wait for it and then construct a
-fresh facet, so the next `idFromName()` call gets a new, empty object and its registry
-`SADD` follows the `SREM`. `deleteAll()` inside `alarm()` qualifies: it removes the
-delivering alarm's row with the rest of storage, so that alarm dispatch can retire the
-object. A socket that is still closing counts as held until `webSocketClose` has run.
-The probe header is stripped from tenant-originated DO requests like the alarm and RPC
-markers, and a forged hint can only start a probe.
-
-Retirement ends the instance. It aborts work the instance left running after its last
-response: timers, `waitUntil()` work, outbound connections, and bodies of earlier
-responses that are still streaming. Writes made by that work after the probe are lost,
-so an object that needs such work must not call `deleteAll()` before it ends. Instances
-that never call `deleteAll()`, including purely in-memory objects, are never retired. A
-retirement stopped by the owner fence, the probe, or task drain leaves the object in
-place, and its next armed dispatch tries again. A failed registry removal is logged
-and leaves a stale member, within the registry's best-effort contract.
-
 `getAlarm()` performs best-effort alarm-scoped read repair: if SQLite has a pending alarm
 row but the Workflows DB 2 due index is missing, it attempts an idempotent backend rewrite
 without adding Redis IO to ordinary DO fetches. Repair failure is logged and swallowed;
@@ -326,6 +289,62 @@ current readers always unwrap it before deletion.
 Creating the fence updates only `token` and `in_flight` under the current token; it does
 not revalidate unrelated scheduled-time or retry fields, so corrupt/legacy rows remain
 deletable.
+
+## Object Retirement
+
+An object can delete itself from its alarm handler, matching Cloudflare, where an
+object with no stored data and no alarm does not exist. Retirement is scoped so that
+`deleteAll()` keeps its plain storage meaning everywhere else:
+
+- Only a successful `deleteAll()` (with alarm deletion) made while `alarm()` is the
+  instance's only running dispatch arms the instance. `deleteAll()` from `fetch()`, RPC,
+  the constructor, or an alarm that overlaps other dispatches never deletes the object.
+- Any later tenant storage mutation disarms it: KV `put`/`delete`, `setAlarm()`,
+  `deleteAlarm()`, transactions, and every `sql.exec()` or `kv` write, including calls
+  through references captured earlier.
+- When the alarm returns still armed, the instance must hold no hibernatable WebSocket,
+  sockets still closing included, and must never have returned a WebSocket upgrade
+  whose server socket was not passed to `ctx.acceptWebSocket()` in the same dispatch.
+  Such an upgrade pins the instance for its lifetime, because deletion would sever an
+  in-memory socket that `getWebSockets()` cannot see.
+- An alarm that finds no matching row on a freshly constructed instance, for example a
+  backend job left by an outcome-unknown `setAlarm()`, is also a candidate, so a stray
+  job that recreated an empty object does not keep it alive.
+
+The shim marks only that alarm response with a private hint; the host ignores the hint
+on fetch, RPC, and connect responses, so tenant headers cannot start retirement. The
+host buffers the small alarm response and, if no other dispatch to the object is in
+flight or has started since the alarm began, retires the object:
+
+1. It checks the owner fence, as the private storage-delete path does.
+2. It sends the facet a private probe, bounded by a 5-second deadline. The shim answers
+   yes only if the instance is still armed and idle and storage is empty: no KV key, no
+   tenant SQL object, and no alarm row. A yes also makes the instance reject further
+   tenant storage mutations, so late work fails instead of leaving state behind.
+3. It checks the owner fence again, then deletes the facet with `ctx.facets.delete()`,
+   which removes its SQLite database, drops the facet's session-policy rows, and
+   removes the member from `do:objects:<doStorageId>`.
+
+If the probe answers no, the object keeps running. If a fence check fails, the probe
+times out, or the task is draining after the probe may have answered yes, the host
+aborts the facet instead, which keeps its storage and rebuilds the instance on the next
+dispatch. Dispatches that reach the object during retirement wait for it and then
+construct a fresh facet, so the next `idFromName()` call gets a new, empty object and
+its registry `SADD` follows the `SREM`. A failed registry removal is logged and leaves
+a stale member, within the registry's best-effort contract.
+
+Retirement ends the instance as soon as the alarm finishes. Unlike Cloudflare, which
+keeps an idle instance until eviction, it aborts timers, `waitUntil()` work, outbound
+connections, and response bodies the instance left running, and their storage writes
+after the probe fail. A handler that needs such work must not call `deleteAll()` in its
+alarm until the work ends. Retirement is a tenant-requested exception to
+`DO_PREVENT_EVICTION`: residency still keeps every other instance resident.
+
+Because deletion can unlink a database while another task's host actor still holds an
+idle native facet for it from an earlier ownership, a host actor rebuilds any facet
+whose last dispatch ran under a different owner generation before using it. Once this
+host actor has seen ownership change, a facet whose generation fell out of the bounded
+10,000-entry memo is rebuilt as well.
 
 ## Ownership / Concurrency / Failure Semantics
 

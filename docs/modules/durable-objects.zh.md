@@ -86,18 +86,6 @@ SQLite `DEFAULT` expression 在声明和使用时遵循 workerd 既有的 functi
 
 Pinned stock workerd 的 native SQLite reset path 在递归删除 child facet 时假设当前 actor 是 root，但 WDL tenant object 本身是 facet。因此 WDL 通过 public storage operation 实现历史 `deleteAll()` surface：以最多 128 个 key 为一批 list/delete KV、drop tenant SQL object，再更新 Workflows alarm index，避免无界加载 value 或超出 delete batch 上限。该路径在 KV、SQLite 与 DB 2 之间明确不原子；reject 可能留下部分结果，caller 不得让 `deleteAll()` 与其它 storage 或 alarm mutation 并发。WDL-specific `deleteAlarm:false` 会保留 local/backend alarm；省略或传 `true` 会请求 best-effort alarm cancellation。其它 native `deleteAll()` option 不会增强该合同。Private facet deletion 仍是权威 platform cleanup path。
 
-## Object Retirement
-
-自行清空的 object 会被删除，与 Cloudflare 一致：在 Cloudflare 上，没有存储数据也没有 alarm 的 object 不存在。成功的 `ctx.storage.deleteAll()` 会 arm 调用它的 facet instance。当一次 dispatch 在 armed instance 上结束、该 instance 不持有 hibernatable WebSocket，且它从未返回过未交给 `ctx.acceptWebSocket()` 的 WebSocket upgrade 时，shim 会在 response 上加一个 private hint。Host actor 会剥掉该 hint。在该 response body 被消费完后，如果该 object 没有其它 in-flight dispatch，也没有在此之后开始的 dispatch，host 会 retire 该 object：
-
-1. 像 private storage-delete path 一样重新检查 owner fence，使 stale task 不能删除新 owner 正在 shared storage 上使用的 database。
-2. 向 facet 发送 private probe。只有 instance 仍是 armed 且 idle，并且 storage 为空（没有 KV key、没有 tenant SQL object、没有 alarm row）时 shim 才回答 yes。发现数据会 disarm 该 instance；再次 `deleteAll()` 会重新 arm。
-3. 回答 yes 时，用 `ctx.facets.delete()` 删除 facet（这会删除其 SQLite database），删除该 facet 的 session-policy rows，然后从 `do:objects:<doStorageId>` 移除 member。
-
-Retirement 期间到达该 object 的 dispatch 会等待其结束，然后构造新的 facet，因此下一次 `idFromName()` 得到一个新的空 object，其 registry `SADD` 发生在 `SREM` 之后。`alarm()` 内的 `deleteAll()` 也满足条件：它会连同其余 storage 一起删除正在投递的 alarm row，因此该 alarm dispatch 可以 retire object。仍在 closing 的 socket 在 `webSocketClose` 运行前都算作被持有。Probe header 会像 alarm 与 RPC marker 一样从 tenant 发起的 DO request 中剥掉，伪造的 hint 只能触发一次 probe。
-
-Retirement 会结束该 instance。它会中止 instance 在最后一个 response 之后仍在运行的工作：timer、`waitUntil()` 工作、outbound connection，以及仍在 streaming 的更早 response body。这些工作在 probe 之后的写入会丢失，因此需要这类工作的 object 不得在其结束前调用 `deleteAll()`。从不调用 `deleteAll()` 的 instance（包括纯内存 object）永远不会被 retire。因 owner fence、probe 或 task drain 而中止的 retirement 会保留该 object，其下一次 armed dispatch 会再次尝试。Registry 移除失败会记录日志并留下 stale member，这在 registry 的 best-effort 合同之内。
-
 `getAlarm()` 会做 best-effort alarm-scoped read repair：如果 SQLite 中有 pending alarm row，但 Workflows DB 2 due index 缺失，它会尝试幂等重写 backend due index，而不会给普通 DO fetch 增加 Redis IO。Repair failure 只记录日志并被吞掉；返回 timestamp 只确认本地 SQLite row，不确认 backend job。在 async storage transaction 内，`getAlarm()` 只读取本地 transactional state，不尝试 backend repair。每个 object 的全部 Workflows alarm-index mutation（包括 best-effort repair）共用一个 process-local promise tail，因此 concurrent request 会按 API 顺序到达 backend。Mutating API failure 会返回对应 caller；best-effort read-repair failure 只记录日志并吞掉，两者都不阻塞后续 mutation。Top-level transaction 会在首次 alarm mutation 时预占该 tail 的位置，native commit 后才用最终 coalesced effect 填充，因此后发 non-transactional mutation 不会反超。`preserve` 下 active/retained alarm 保留调度时的 worker version；`restart` promotion 会在旧 version 仍 retained 时将 superseded alarm retarget 到 active version，删除 retained version 也执行相同 retarget。两种转换都要求 `doStorageId` 仍匹配。逻辑 worker 已消失或指向不同 `doStorageId` 时，alarm 会自清理。
 
 Workflows schema-3 migration 不会枚举或删除 SQLite alarm row。`/workflows schema3-migrate` command 会 archive schema-2 DB 2，并在恢复 alarm mutation 或 Scheduler dispatch 前把格式未变化的 `wf:internal:do-alarm:*` projection 复制到 schema-3 DB 2；现有 SQLite row token 继续 fence job。Result-unknown mutation 只留在本地的 row 仍不属于 confirmed delivery contract，保持相同的 best-effort `getAlarm()` repair。工具也迁移 Workflow state/history，验证完成后恢复全部正常操作；保留 DB 15 不阻断服务，删除须显式指定 `--delete-archive`。
@@ -114,6 +102,27 @@ Stock workerd 可以在可重试失败未被标记为已投递时重试可重放
 
 Pending delete row 会保存 internal fence token 并固定 `in_flight=1`。该 bit 是 same-service rolling reader fence：旧 do-runtime 虽不识别 token prefix，但会跳过 `getAlarm()` repair，并因原 backend token 与 fence token 不匹配而忽略 delivery，因此不会把 tombstone 当作 tenant alarm 执行。混部期间旧 mutator 仍可能把 fence token 作为一次无效 backend CAS 发出；当前 reader 会在删除前统一解开该 token。
 创建 fence 时只在 current token 约束下更新 `token` 和 `in_flight`，不重新校验无关的 scheduled-time/retry 字段，因此损坏或 legacy row 仍可删除。
+
+## Object Retirement
+
+Object 可以在 alarm handler 中删除自身，与 Cloudflare 一致：在 Cloudflare 上，没有存储数据也没有 alarm 的 object 不存在。Retirement 的范围被收窄，使 `deleteAll()` 在其它场景保持普通的 storage 语义：
+
+- 只有在 `alarm()` 是 instance 唯一运行中的 dispatch 时成功完成的 `deleteAll()`（带 alarm 删除）才会 arm 该 instance。来自 `fetch()`、RPC、constructor，或与其它 dispatch 重叠的 alarm 中的 `deleteAll()` 永远不会删除 object。
+- 之后任何 tenant storage mutation 都会 disarm：KV `put`/`delete`、`setAlarm()`、`deleteAlarm()`、transaction，以及每次 `sql.exec()` 或 `kv` 写入，包括通过更早捕获的引用发起的调用。
+- Alarm 返回时仍为 armed 的 instance 必须不持有 hibernatable WebSocket（包括仍在 closing 的 socket），并且从未返回过 server socket 未在同一 dispatch 中交给 `ctx.acceptWebSocket()` 的 WebSocket upgrade。这样的 upgrade 会在 instance 生命周期内 pin 住它，因为删除会切断 `getWebSockets()` 看不到的内存 socket。
+- 在新构造的 instance 上找不到匹配 row 的 alarm（例如 outcome-unknown 的 `setAlarm()` 遗留的 backend job）也是候选，因此重新创建出空 object 的 stray job 不会让它一直存在。
+
+Shim 只在该 alarm response 上加 private hint；host 忽略 fetch、RPC 和 connect response 上的 hint，因此 tenant header 无法发起 retirement。Host 会缓冲这个小的 alarm response，如果该 object 没有其它 in-flight dispatch，也没有在 alarm 开始后开始的 dispatch，就 retire 该 object：
+
+1. 像 private storage-delete path 一样检查 owner fence。
+2. 向 facet 发送 private probe，带 5 秒 deadline。只有 instance 仍是 armed 且 idle，并且 storage 为空（没有 KV key、没有 tenant SQL object、没有 alarm row）时 shim 才回答 yes。回答 yes 后 instance 会拒绝后续 tenant storage mutation，使迟到的工作失败而不是留下状态。
+3. 再次检查 owner fence，然后用 `ctx.facets.delete()` 删除 facet（这会删除其 SQLite database），删除该 facet 的 session-policy rows，并从 `do:objects:<doStorageId>` 移除 member。
+
+Probe 回答 no 时 object 继续运行。如果 fence 检查失败、probe 超时，或 probe 可能已回答 yes 后 task 正在 drain，host 会改为 abort 该 facet：storage 保留，instance 在下一次 dispatch 时重建。Retirement 期间到达该 object 的 dispatch 会等待其结束，然后构造新的 facet，因此下一次 `idFromName()` 得到一个新的空 object，其 registry `SADD` 发生在 `SREM` 之后。Registry 移除失败会记录日志并留下 stale member，这在 registry 的 best-effort 合同之内。
+
+Retirement 会在 alarm 结束后立即结束该 instance。与 Cloudflare 在 eviction 前保留 idle instance 不同，它会中止 instance 遗留的 timer、`waitUntil()` 工作、outbound connection 和 response body，这些工作在 probe 之后的 storage 写入会失败。需要这类工作的 handler 在工作结束前不得在 alarm 中调用 `deleteAll()`。Retirement 是 tenant 主动请求的 `DO_PREVENT_EVICTION` 例外：其它 instance 仍保持 resident。
+
+由于删除可能在另一个 task 的 host actor 仍持有早先 ownership 留下的 idle native facet 时 unlink database，host actor 在使用某个 facet 前，如果其上次 dispatch 运行在不同的 owner generation 下，会先重建它。一旦该 host actor 观察到 ownership 变化，generation 已被移出有界 10,000 条 memo 的 facet 也会被重建。
 
 ## Ownership / 并发 / 失败语义
 

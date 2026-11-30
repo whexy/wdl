@@ -203,12 +203,17 @@ function roomRegistered(ns, name) {
     .some((member) => member.startsWith(`Room:${encodeURIComponent(name)}:`));
 }
 
+const DO_RETIRE_BINDINGS = {
+  ROOM: { type: "do", className: "Room" },
+  MEMORY: { type: "do", className: "MemoryCounter" },
+};
+
 test("an alarm that empties an idle Durable Object deletes the object", async () => {
   const ns = uniqueNs("do-retire-alarm");
   await deployAndPromote(ns, "rooms", {
     mainModule: "worker.js",
     modules: { "worker.js": DO_RETIRE_WORKER },
-    bindings: { ROOM: { type: "do", className: "Room" } },
+    bindings: DO_RETIRE_BINDINGS,
   });
 
   const written = await roomStatus(ns, "/rooms/write?name=idle&value=kept");
@@ -227,24 +232,49 @@ test("an alarm that empties an idle Durable Object deletes the object", async ()
   assert.equal(roomRegistered(ns, "idle"), true);
 });
 
+test("deleteAll outside an alarm keeps the Durable Object instance", async () => {
+  const ns = uniqueNs("do-retire-keep");
+  await deployAndPromote(ns, "rooms", {
+    mainModule: "worker.js",
+    modules: { "worker.js": DO_RETIRE_WORKER },
+    bindings: DO_RETIRE_BINDINGS,
+  });
+
+  const first = await roomStatus(ns, "/rooms/reset?name=cleared");
+  await delay(500);
+  const second = await roomStatus(ns, "/rooms/reset?name=cleared");
+  assert.equal(second.instance, first.instance);
+
+  const counted = await roomStatus(ns, "/rooms/memory?name=counter");
+  await delay(500);
+  const again = await roomStatus(ns, "/rooms/memory?name=counter");
+  assert.equal(again.instance, counted.instance, "constructor deleteAll() keeps in-memory state");
+  assert.equal(again.hits, counted.hits + 1);
+});
+
 test("a hibernated WebSocket keeps an emptied Durable Object until it closes", async () => {
   const ns = uniqueNs("do-retire-socket");
   await deployAndPromote(ns, "rooms", {
     mainModule: "worker.js",
     modules: { "worker.js": DO_RETIRE_WORKER },
-    bindings: { ROOM: { type: "do", className: "Room" } },
+    bindings: DO_RETIRE_BINDINGS,
   });
 
   const { status, socket } = await wsHandshake(ns, "/rooms?name=busy");
-  let resetInstance;
+  let busyInstance;
   try {
     assert.equal(status, 101);
-    const reset = await roomStatus(ns, "/rooms/reset?name=busy");
-    resetInstance = reset.instance;
-    assert.equal(reset.sockets, 1);
+    const written = await roomStatus(ns, "/rooms/write?name=busy&value=kept");
+    busyInstance = written.instance;
+    await roomStatus(ns, "/rooms/expire?name=busy&force=1");
+    await waitUntil("forced alarm emptied storage", async () => (await roomStatus(ns, "/rooms/status?name=busy")).value === null, {
+      timeoutMs: 15_000,
+      intervalMs: 100,
+    });
     await delay(500);
     const kept = await roomStatus(ns, "/rooms/status?name=busy");
-    assert.equal(kept.instance, reset.instance, "an object holding a socket is not deleted");
+    assert.equal(kept.instance, busyInstance, "an object holding a socket is not deleted");
+    assert.equal(kept.sockets, 1);
     assert.equal(roomRegistered(ns, "busy"), true);
 
     const closed = readOneServerCloseFrame(socket, { timeoutMs: 8000 });
@@ -258,10 +288,11 @@ test("a hibernated WebSocket keeps an emptied Durable Object until it closes", a
     timeoutMs: 8000,
     intervalMs: 100,
   });
+  await roomStatus(ns, "/rooms/expire?name=busy");
   await waitUntil("drained object retirement", () => !roomRegistered(ns, "busy"), {
-    timeoutMs: 8000,
+    timeoutMs: 15_000,
     intervalMs: 100,
   });
   const fresh = await roomStatus(ns, "/rooms/status?name=busy");
-  assert.notEqual(fresh.instance, resetInstance);
+  assert.notEqual(fresh.instance, busyInstance);
 });

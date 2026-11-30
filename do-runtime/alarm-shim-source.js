@@ -12,7 +12,6 @@ const DELETE_ALL_KV_BATCH_SIZE = 128;
 // that controls alarm classification, state transitions, and facade installation
 // stable after tenant top-level evaluation mutates the shared isolate realm.
 const NativeDate = Date;
-const NativeHeaders = Headers;
 const NativeNumber = Number;
 const NativePromise = Promise;
 const NativeProxy = Proxy;
@@ -26,7 +25,7 @@ const cryptoRandomUUID = crypto.randomUUID;
 const dateGetTime = Date.prototype.getTime;
 const dateNow = Date.now;
 const headersGet = Headers.prototype.get;
-const headersSet = Headers.prototype.set;
+const mapSizeGetter = Object.getOwnPropertyDescriptor(Map.prototype, "size").get;
 const mapForEach = Map.prototype.forEach;
 const mathTrunc = Math.trunc;
 const numberIsFinite = Number.isFinite;
@@ -37,6 +36,7 @@ const promiseThen = Promise.prototype.then;
 const promiseWithResolvers = Promise.withResolvers;
 const reflectApply = Reflect.apply;
 const reflectGet = Reflect.get;
+const setHas = Set.prototype.has;
 const requestHeadersGetter = Object.getOwnPropertyDescriptor(Request.prototype, "headers").get;
 const requestJson = Request.prototype.json;
 const responseJson = Response.json;
@@ -511,24 +511,31 @@ function deleteAllSqlStorage(storage, deleteAlarm) {
   }
 }
 
-// Retirement state for one facet instance. deleteAll() arms it; the host deletes the
-// facet only after its probe confirms the armed instance is still empty and idle.
-// Upgrades are counted against hibernatable accepts because a 101 whose server socket
-// was accept()ed in-memory is invisible to getWebSockets(), yet facet deletion would
-// sever it. An instance that ever returned such an upgrade is never retired.
+// Retirement state for one facet instance. Only a deleteAll() made by an alarm()
+// running alone arms it, and any later tenant storage mutation disarms it, so
+// deleteAll() elsewhere keeps its plain storage meaning. The host deletes the facet
+// only after the probe confirms that the armed instance is still empty and idle; from
+// then on tenant storage mutations throw so late work cannot leave state behind.
+// A 101 whose server socket was not passed to acceptWebSocket() in the same dispatch
+// is invisible to getWebSockets(), yet deletion would sever it, so it pins the
+// instance for good.
 function retirementState(ctx) {
   return {
     armed: false,
+    retiring: false,
+    pinned: false,
+    tracked: true,
+    dispatches: 0,
+    activeDispatches: 0,
+    activeAlarms: 0,
     upgrades: 0,
     hibernatableAccepts: 0,
-    acceptTracked: false,
     getWebSockets: ctx?.getWebSockets,
   };
 }
 
 function trackHibernatableAccepts(ctx, retirement) {
   const nativeAccept = ctx?.acceptWebSocket;
-  if (typeof nativeAccept !== "function") return;
   try {
     objectDefineProperty(ctx, "acceptWebSocket", {
       value: (...args) => {
@@ -539,22 +546,83 @@ function trackHibernatableAccepts(ctx, retirement) {
       configurable: true,
       writable: true,
     });
-    retirement.acceptTracked = true;
-  } catch {
-    // Untracked accepts make every upgrade pin the instance.
+  } catch (err) {
+    retirement.tracked = false;
+    logStructured("warn", "do_retirement_accept_tracking_failed", formatWrappedError(err));
   }
 }
 
-function retirementHintApplies(ctx, retirement) {
-  if (!retirement.armed) return false;
-  const accepted = retirement.acceptTracked ? retirement.hibernatableAccepts : 0;
-  if (retirement.upgrades > accepted) return false;
-  if (typeof retirement.getWebSockets !== "function") return false;
+function noteRetirementMutation(retirement) {
+  if (retirement.retiring) throw new TypeError("Durable Object is being deleted");
+  retirement.armed = false;
+}
+
+function noteRetirementUpgrade(retirement, acceptsBefore) {
+  retirement.upgrades += 1;
+  if (
+    retirement.hibernatableAccepts === acceptsBefore ||
+    retirement.upgrades > retirement.hibernatableAccepts
+  ) {
+    retirement.pinned = true;
+  }
+}
+
+function retirementIdle(ctx, retirement, activeDispatches) {
+  if (!retirement.tracked || retirement.pinned) return false;
+  if (retirement.activeDispatches !== activeDispatches) return false;
   try {
     return reflectApply(retirement.getWebSockets, ctx, []).length === 0;
   } catch {
     return false;
   }
+}
+
+const RETIREMENT_READ_ONLY_MEMBERS = new Set(["get", "list", "databaseSize"]);
+const RETIREMENT_MUTATING_STORAGE_MEMBERS = new Set([
+  "put",
+  "delete",
+  "deleteAll",
+  "setAlarm",
+  "deleteAlarm",
+  "transaction",
+  "transactionSync",
+  "onNextSessionRestoreBookmark",
+]);
+
+// Wraps storage.sql / storage.kv so calls through a reference captured before
+// deleteAll() still disarm retirement.
+function retirementMemberProxy(member, retirement) {
+  return new NativeProxy(member, {
+    get(target, prop) {
+      const value = reflectGet(target, prop, target);
+      if (typeof value !== "function") return value;
+      if (reflectApply(setHas, RETIREMENT_READ_ONLY_MEMBERS, [prop])) {
+        return (...args) => reflectApply(value, target, args);
+      }
+      return (...args) => {
+        noteRetirementMutation(retirement);
+        return reflectApply(value, target, args);
+      };
+    },
+  });
+}
+
+function retirementStorageMember(prop, value, retirement, memberProxies) {
+  if (prop === "sql" || prop === "kv") {
+    if (value == null || typeof value !== "object") return value;
+    let proxy = memberProxies.get(prop);
+    if (!proxy) {
+      proxy = retirementMemberProxy(value, retirement);
+      memberProxies.set(prop, proxy);
+    }
+    return proxy;
+  }
+  if (typeof value !== "function") return value;
+  if (!reflectApply(setHas, RETIREMENT_MUTATING_STORAGE_MEMBERS, [prop])) return value;
+  return (...args) => {
+    noteRetirementMutation(retirement);
+    return reflectApply(value, undefined, args);
+  };
 }
 
 function hasTenantSqlObjects(storage) {
@@ -570,27 +638,21 @@ function hasTenantSqlObjects(storage) {
 }
 
 async function retirementProbeVerdict(ctx, storage, retirement) {
-  if (!retirementHintApplies(ctx, retirement)) return false;
+  if (!retirement.armed || !retirementIdle(ctx, retirement, 0)) return false;
   let empty = readAlarmRow(storage) === null && !hasTenantSqlObjects(storage);
   if (empty) {
     const entries = await storage.list({ limit: 1 });
-    empty = entries.size === 0;
+    empty = reflectApply(mapSizeGetter, entries, []) === 0;
   }
-  // Data written after deleteAll() needs another deleteAll() to re-arm retirement.
   if (!empty) retirement.armed = false;
-  return empty && retirementHintApplies(ctx, retirement);
+  if (!empty || !retirement.armed || !retirementIdle(ctx, retirement, 0)) return false;
+  retirement.retiring = true;
+  return true;
 }
 
-function withRetirementHint(response, ctx, retirement) {
-  if (!retirementHintApplies(ctx, retirement)) return response;
-  if (!(response instanceof NativeResponse) || response.status === 101) return response;
-  const headers = new NativeHeaders(response.headers);
-  reflectApply(headersSet, headers, [RETIRE_HINT_HEADER, "1"]);
-  return new NativeResponse(response.body, {
-    status: response.status,
-    statusText: response.statusText,
-    headers,
-  });
+function alarmResponse(body, hint) {
+  const init = hint ? { headers: { [RETIRE_HINT_HEADER]: "1" } } : undefined;
+  return reflectApply(responseJson, NativeResponse, [body, init]);
 }
 
 function wrapStorage(
@@ -613,8 +675,7 @@ function wrapStorage(
     if (transactionState?.rolledBack || transactionState?.closed) return transactionState;
     return transactionContext.active || transactionState;
   };
-  return new NativeProxy(storage, {
-    get(target, prop, receiver) {
+  const getStorageMember = (target, prop, receiver) => {
       if (prop === "setAlarm") {
         return (scheduledTime, _options = undefined) => {
           assertAlarmTransactionActive(activeTransactionState());
@@ -774,7 +835,14 @@ function wrapStorage(
                 ? alarmBinding.deleteAlarmIndex({ className, objectName, token })
                 : reflectApply(promiseResolve, NativePromise, ["skipped"]));
             }
-            if (retirement) retirement.armed = true;
+            if (
+              retirement &&
+              deleteAlarm &&
+              retirement.activeAlarms === 1 &&
+              retirement.activeDispatches === 1
+            ) {
+              retirement.armed = true;
+            }
           })();
         };
       }
@@ -790,6 +858,13 @@ function wrapStorage(
       }
       const value = reflectGet(target, prop, receiver);
       return typeof value === "function" ? (...args) => reflectApply(value, target, args) : value;
+  };
+  const memberProxies = new Map();
+  return new NativeProxy(storage, {
+    get(target, prop, receiver) {
+      const value = getStorageMember(target, prop, receiver);
+      if (!retirement) return value;
+      return retirementStorageMember(prop, value, retirement, memberProxies);
     },
   });
 }
@@ -847,6 +922,7 @@ function installStorageProxy(ctx, alarmBinding, className, retirement) {
     // Some future workerd build may make DurableObjectState.storage
     // non-configurable. In that case post-constructor this.ctx still gets the
     // proxy, but constructor-cached storage cannot be shimmed without upstream.
+    if (retirement) retirement.tracked = false;
     logStructured("warn", "do_storage_proxy_constructor_install_failed", {
       class_name: className,
       ...formatWrappedError(err),
@@ -882,6 +958,68 @@ export function wrapDurableObjectClass(Base, className) {
       }
       // workerd wraps instance handlers after construction, so this platform
       // dispatch must remain writable and configurable after replacing class fields.
+      const dispatchInstance = async function(request, headers) {
+        if (reflectApply(headersGet, headers, [ALARM_HEADER]) === "1") {
+          const alarm = await reflectApply(requestJson, request, []);
+          const claim = claimStorageAlarm(rawStorage, alarm);
+          if (!claim) {
+            // A stray backend job can be the only reason this instance exists; let the
+            // probe decide whether it recreated an otherwise empty object.
+            if (retirement.dispatches === 1) retirement.armed = true;
+            const hint = retirement.armed && retirementIdle(ctx, retirement, 1);
+            return alarmResponse({ ok: true, ignored: true }, hint);
+          }
+          retirement.armed = false;
+          retirement.activeAlarms += 1;
+          let armed = false;
+          try {
+            // Alarm accessors may depend on initialized instance state.
+            const tenantAlarm = reflectGet(this, "alarm", this);
+            if (typeof tenantAlarm === "function") {
+              await reflectApply(tenantAlarm, this, [{
+                retryCount: claim.retryCount,
+                isRetry: claim.retryCount > 0,
+              }]);
+            }
+            armed = retirement.armed;
+          } finally {
+            retirement.activeAlarms -= 1;
+            if (!armed) retirement.armed = false;
+          }
+          completeStorageAlarm(rawStorage, claim.token);
+          return alarmResponse({ ok: true }, armed && retirementIdle(ctx, retirement, 1));
+        }
+        if (reflectApply(headersGet, headers, [RPC_HEADER]) === "1") {
+          const rpc = await reflectApply(requestJson, request, []);
+          try {
+            const tenantMethod = reflectGet(this, rpc.method, this);
+            if (typeof tenantMethod !== "function") {
+              return reflectApply(responseJson, NativeResponse, [{
+                error: "do_rpc_method_not_found",
+                message: "Durable Object RPC method " + rpc.method + " was not found",
+              }, { status: 404 }]);
+            }
+            const result = await reflectApply(tenantMethod, this, rpc.args);
+            return reflectApply(responseJson, NativeResponse, [{ ok: true, result }]);
+          } catch (err) {
+            const formatted = formatWrappedError(err);
+            const stack = safeErrorString(safeErrorField(err, "stack"));
+            return reflectApply(responseJson, NativeResponse, [{
+              error: "do_rpc_error",
+              name: formatted.error_name,
+              message: formatted.error_message,
+              ...(stack ? { stack } : {}),
+            }, { status: 500 }]);
+          }
+        }
+        if (typeof tenantFetch !== "function") {
+          return new NativeResponse("Durable Object class has no fetch handler", { status: 500 });
+        }
+        const acceptsBefore = retirement.hibernatableAccepts;
+        const response = await reflectApply(tenantFetch, this, [request]);
+        if (response?.status === 101) noteRetirementUpgrade(retirement, acceptsBefore);
+        return response;
+      };
       objectDefineProperty(this, "fetch", {
         value: async function(request) {
           const headers = reflectApply(requestHeadersGetter, request, []);
@@ -891,54 +1029,13 @@ export function wrapDurableObjectClass(Base, className) {
               : false;
             return reflectApply(responseJson, NativeResponse, [{ retire }]);
           }
-          const hinted = (response) => withRetirementHint(response, ctx, retirement);
-          if (reflectApply(headersGet, headers, [ALARM_HEADER]) === "1") {
-            const alarm = await reflectApply(requestJson, request, []);
-            const claim = claimStorageAlarm(this.ctx.storage, alarm);
-            if (!claim) return hinted(reflectApply(responseJson, NativeResponse, [{ ok: true, ignored: true }]));
-            // Alarm accessors may depend on initialized instance state.
-            const tenantAlarm = reflectGet(this, "alarm", this);
-            if (typeof tenantAlarm === "function") {
-              await reflectApply(tenantAlarm, this, [{
-                retryCount: claim.retryCount,
-                isRetry: claim.retryCount > 0,
-              }]);
-            }
-            completeStorageAlarm(this.ctx.storage, claim.token);
-            return hinted(reflectApply(responseJson, NativeResponse, [{ ok: true }]));
+          retirement.dispatches += 1;
+          retirement.activeDispatches += 1;
+          try {
+            return await reflectApply(dispatchInstance, this, [request, headers]);
+          } finally {
+            retirement.activeDispatches -= 1;
           }
-          if (reflectApply(headersGet, headers, [RPC_HEADER]) === "1") {
-            const rpc = await reflectApply(requestJson, request, []);
-            try {
-              const tenantMethod = reflectGet(this, rpc.method, this);
-              if (typeof tenantMethod !== "function") {
-                return reflectApply(responseJson, NativeResponse, [{
-                  error: "do_rpc_method_not_found",
-                  message: "Durable Object RPC method " + rpc.method + " was not found",
-                }, { status: 404 }]);
-              }
-              const result = await reflectApply(tenantMethod, this, rpc.args);
-              return hinted(reflectApply(responseJson, NativeResponse, [{ ok: true, result }]));
-            } catch (err) {
-              const formatted = formatWrappedError(err);
-              const stack = safeErrorString(safeErrorField(err, "stack"));
-              return hinted(reflectApply(responseJson, NativeResponse, [{
-                error: "do_rpc_error",
-                name: formatted.error_name,
-                message: formatted.error_message,
-                ...(stack ? { stack } : {}),
-              }, { status: 500 }]));
-            }
-          }
-          if (typeof tenantFetch !== "function") {
-            return new NativeResponse("Durable Object class has no fetch handler", { status: 500 });
-          }
-          const response = await reflectApply(tenantFetch, this, [request]);
-          if (response?.status === 101) {
-            retirement.upgrades += 1;
-            return response;
-          }
-          return hinted(response);
         },
         configurable: true,
         writable: true,

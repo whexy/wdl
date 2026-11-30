@@ -43,6 +43,9 @@ worker-delete-lock:<ns>:<name>  String EX 30, 每个 worker 的 delete critical-
 do:owner:scope:<encoded scope>  String EX, authoritative DO owner lease
 do:owner:scope:<encoded scope>:generation
                                 String, 单调 DO owner generation counter
+do:objects:<doStorageId>        Set, best-effort 的已观察 DO object registry；
+                                do-runtime 添加 member，并在 object retirement 或
+                                storage delete 时移除；control 只读
 worker-version-referrers:<ns>:<name>:<version>
                                 Set, canonical JSON 的 version-pinned caller ref
 hosts:<ns>                      Set, operator 声明的 host intent
